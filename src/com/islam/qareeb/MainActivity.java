@@ -1,0 +1,873 @@
+package com.islam.qareeb;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.wifi.WifiManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+
+public class MainActivity extends Activity implements Net.Listener {
+
+    static final int C_GREEN = 0xFF0D8563, C_TEXT = 0xFF123A31, C_MUTED = 0xFF6F8D84,
+            C_LIGHT = 0xFFEAF7F1, C_BG = 0xFFF7FBF9, C_WHITE = 0xFFFFFFFF,
+            C_BLUE = 0xFF3B63C9, C_ORANGE = 0xFFC9821A, C_RED = 0xFFC33F2B;
+
+    LinearLayout container, startScreen, roomScreen, avatarsRow, msgsBox, speakingBanner;
+    TextView countChip, speakingText;
+    ScrollView msgsScroll;
+    FrameLayout micBtn, audioBtn;
+    EditText input;
+    LinearLayout recBox;
+    TextView recTime;
+    Waveform wave;
+    boolean recTicking;
+    long recStartAt;
+    Net net;
+    AudioEngine audio;
+    WifiManager.MulticastLock mcLock;
+    final Handler ui = new Handler(Looper.getMainLooper());
+    Typeface regular, bold;
+    String myName = "";
+    String deviceName = "";
+    int audioState = 1; // 0 earpiece, 1 speaker, 2 mute
+    String lastGroup = "";
+    long lastMsgAt = 0;
+    boolean inRoom = false;
+    boolean finishReceiverOn = false;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        try {
+            init();
+        } catch (Throwable e) {
+            android.util.Log.e("Qareeb", "init failed", e);
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                ScrollView sc = new ScrollView(this);
+                TextView t = new TextView(this);
+                t.setText("البرنامج وقع وهو بيفتح. ابعتلي الصورة دي:\n\n" + sw.toString());
+                t.setTextSize(11);
+                t.setPadding(24, 48, 24, 24);
+                sc.addView(t);
+                setContentView(sc);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * Loads a font from assets. A missing or broken font file must never take the
+     * app down: fall back to the system face and carry on.
+     */
+    Typeface loadFont(String name, int style) {
+        try {
+            return Typeface.createFromAsset(getAssets(), name);
+        } catch (Throwable e) {
+            android.util.Log.w("Qareeb", "font missing: " + name + " - using system font");
+            return Typeface.create(Typeface.SANS_SERIF, style);
+        }
+    }
+
+    void init() {
+        regular = loadFont("NotoSansArabic-Regular.ttf", Typeface.NORMAL);
+        bold = loadFont("NotoSansArabic-Bold.ttf", Typeface.BOLD);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        deviceName = deviceName();
+        container = new LinearLayout(this);
+        container.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        container.setBackgroundColor(C_BG);
+        startScreen = buildStartScreen();
+        roomScreen = buildRoomScreen();
+        roomScreen.setVisibility(View.GONE);
+        container.addView(startScreen, new LinearLayout.LayoutParams(-1, -1));
+        container.addView(roomScreen, new LinearLayout.LayoutParams(-1, -1));
+        setContentView(container);
+        showLastCrash();
+
+        if (RoomService.net != null) {
+            net = RoomService.net;
+            audio = RoomService.audio;
+            myName = RoomService.myName;
+            net.setListener(this);
+            startScreen.setVisibility(View.GONE);
+            roomScreen.setVisibility(View.VISIBLE);
+            inRoom = true;
+            updateMicUi();
+            applyAudioState();
+            ui.post(tick);
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            myName = deviceName;
+            ui.post(this::beginRoom);
+        }
+    }
+
+    // ---------- helpers ----------
+    int dp(float v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+
+    GradientDrawable round(int color, float r) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(r));
+        return g;
+    }
+
+    GradientDrawable roundStroke(int color, float r, int strokeColor, float sw) {
+        GradientDrawable g = round(color, r);
+        g.setStroke(Math.max(1, dp(sw)), strokeColor);
+        return g;
+    }
+
+    TextView tv(String text, float sp, int color, boolean isBold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        t.setTypeface(isBold ? bold : regular);
+        return t;
+    }
+
+    LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    LinearLayout col() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    FrameLayout circle(int bg, View icon, int sizeDp) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(round(bg, sizeDp / 2f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(sizeDp * 0.57f), dp(sizeDp * 0.57f));
+        lp.gravity = Gravity.CENTER;
+        f.addView(icon, lp);
+        return f;
+    }
+
+    FrameLayout lightCircle(View icon, int sizeDp) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(roundStroke(C_LIGHT, sizeDp / 2f, 0xFFC9ECDF, 1.2f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(sizeDp * 0.57f), dp(sizeDp * 0.57f));
+        lp.gravity = Gravity.CENTER;
+        f.addView(icon, lp);
+        return f;
+    }
+
+    // ---------- start / permission screen ----------
+    LinearLayout buildStartScreen() {
+        LinearLayout root = col();
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF1FB98A, 0xFF0F8F6B, 0xFF0A6B52}));
+        root.setPadding(dp(24), dp(40), dp(24), dp(24));
+
+        FrameLayout logo = new FrameLayout(this);
+        logo.setBackground(roundStroke(0x33FFFFFF, 24, 0x66FFFFFF, 1));
+        View w = Icons.wifi(this, C_WHITE);
+        FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(dp(42), dp(42));
+        wlp.gravity = Gravity.CENTER;
+        logo.addView(w, wlp);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(78), dp(78));
+        llp.gravity = Gravity.CENTER_HORIZONTAL;
+        llp.topMargin = dp(18);
+        root.addView(logo, llp);
+
+        TextView title = tv("قريب", 28, C_WHITE, true);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
+        tlp.topMargin = dp(14);
+        root.addView(title, tlp);
+
+        TextView sub = tv("غرفة واحدة مع اللي حواليك\nعلى نفس الشبكة، بدون إنترنت", 14, 0xFFD8FFF2, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setLineSpacing(dp(4), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(6);
+        root.addView(sub, slp);
+
+        LinearLayout card = col();
+        card.setBackground(round(C_WHITE, 22));
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.topMargin = dp(24);
+        root.addView(card, clp);
+
+        TextView note = tv("هتدخل باسم الجهاز: " + deviceName, 13, 0xFF4C6F66, true);
+        note.setGravity(Gravity.CENTER);
+        card.addView(note);
+
+        TextView btn = tv("ابدأ", 17, C_WHITE, true);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(round(C_GREEN, 16));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(52));
+        blp.topMargin = dp(14);
+        card.addView(btn, blp);
+        btn.setOnClickListener(v -> tryStart());
+        return root;
+    }
+
+    String deviceName() {
+        String n = android.os.Build.MODEL;
+        if (n == null || n.trim().isEmpty()) n = "تليفون";
+        return n.trim();
+    }
+
+    void tryStart() {
+        myName = deviceName;
+        List<String> need = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            need.add("android.permission.POST_NOTIFICATIONS");
+        }
+        if (!need.isEmpty()) {
+            requestPermissions(need.toArray(new String[0]), 7);
+            return;
+        }
+        beginRoom();
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] p, int[] res) {
+        super.onRequestPermissionsResult(req, p, res);
+        if (req != 7) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "من غير إذن المايك الغرفة مش هتشتغل", Toast.LENGTH_LONG).show();
+            return;
+        }
+        beginRoom();
+    }
+
+    // ---------- room ----------
+    LinearLayout buildRoomScreen() {
+        LinearLayout root = col();
+        root.setBackgroundColor(C_BG);
+
+        LinearLayout head = col();
+        head.setBackgroundColor(C_WHITE);
+        head.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        LinearLayout top = row();
+        TextView h = tv("الغرفة", 19, 0xFF0F3A30, true);
+        top.addView(h);
+
+        countChip = tv("0 على الشبكة", 11.5f, C_GREEN, true);
+        countChip.setBackground(roundStroke(C_LIGHT, 12, 0xFFD3ECE2, 1));
+        countChip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        countChip.setOnClickListener(v -> showDiagnostics());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.setMarginStart(dp(8));
+        top.addView(countChip, clp);
+        View spacer = new View(this);
+        top.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+
+        FrameLayout exitBtn = circle(C_WHITE, Icons.power(this, 0xFFB33A2B), 36);
+        exitBtn.setBackground(roundStroke(0xFFFDEDEA, 18, 0xFFF3D3CC, 1));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        top.addView(exitBtn, elp);
+        exitBtn.setOnClickListener(v -> confirmExit());
+        head.addView(top);
+
+        LinearLayout nl = row();
+        View wi = Icons.wifi(this, C_GREEN);
+        nl.addView(wi, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        TextView nlText = tv("متصل على الشبكة المحلية — الصوت بيوصل في نفس اللحظة", 11.5f, 0xFF5C8079, false);
+        LinearLayout.LayoutParams ntlp = new LinearLayout.LayoutParams(-2, -2);
+        ntlp.setMarginStart(dp(6));
+        nl.addView(nlText, ntlp);
+        LinearLayout.LayoutParams nllp = new LinearLayout.LayoutParams(-1, -2);
+        nllp.topMargin = dp(6);
+        head.addView(nl, nllp);
+
+        avatarsRow = row();
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, -2);
+        alp.topMargin = dp(8);
+        head.addView(avatarsRow, alp);
+        root.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        speakingBanner = row();
+        speakingBanner.setBackground(roundStroke(C_LIGHT, 14, 0xFFC9ECDF, 1));
+        speakingBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        speakingText = tv("", 12.5f, 0xFF0D6B52, true);
+        speakingBanner.addView(speakingText);
+        speakingBanner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-1, -2);
+        sbp.setMargins(dp(14), dp(8), dp(14), 0);
+        root.addView(speakingBanner, sbp);
+
+        msgsScroll = new ScrollView(this);
+        msgsBox = col();
+        msgsBox.setPadding(dp(12), dp(8), dp(12), dp(6));
+        msgsScroll.addView(msgsBox);
+        root.addView(msgsScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // ---- the single rounded bar ----
+        LinearLayout barWrap = col();
+        barWrap.setBackgroundColor(C_WHITE);
+        barWrap.setPadding(dp(12), dp(8), dp(12), dp(18));
+
+        LinearLayout bar = row();
+        bar.setBackground(roundStroke(0xFFF2F8F5, 26, 0xFFE2EFE9, 1.4f));
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        micBtn = lightCircle(Icons.icon(this, "ic_mic_ptt.png", C_GREEN), 44);
+        bar.addView(micBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        micBtn.setOnTouchListener(new View.OnTouchListener() {
+            long downAt = 0;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (audio == null) return false;
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    downAt = System.currentTimeMillis();
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    v.setAlpha(0.75f);
+                    if (!audio.isOpenMic()) audio.setTalking(true);
+                    updateRecordingUi();
+                    updateSpeaking();
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    v.setAlpha(1f);
+                    long held = System.currentTimeMillis() - downAt;
+                    if (e.getAction() == MotionEvent.ACTION_UP && held < 350) {
+                        // a tap flips the mic mode: push-to-talk <-> open mic
+                        boolean open = !audio.isOpenMic();
+                        audio.setTalking(false);
+                        audio.setOpenMic(open);
+                    } else {
+                        audio.setTalking(false);
+                    }
+                    updateMicUi();
+                    updateSpeaking();
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        audioBtn = lightCircle(Icons.icon(this, "ic_speaker.png", C_GREEN), 44);
+        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        ablp.rightMargin = dp(6);
+        bar.addView(audioBtn, ablp);
+        audioBtn.setOnClickListener(v -> {
+            audioState = (audioState + 1) % 3;
+            applyAudioState();
+        });
+
+        input = new EditText(this);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        input.setTypeface(regular);
+        input.setTextColor(C_TEXT);
+        input.setHint("رسالة…");
+        input.setHintTextColor(0xFF8FA8A1);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setTextDirection(View.TEXT_DIRECTION_RTL);
+        input.setBackground(null);
+        input.setPadding(dp(6), 0, dp(6), 0);
+        bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        // recording state: the field turns into a live level meter + a timer
+        recBox = row();
+        recBox.setGravity(Gravity.CENTER_VERTICAL);
+        recBox.setVisibility(View.GONE);
+        recBox.setPadding(dp(8), 0, dp(8), 0);
+        recTime = new TextView(this);
+        recTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        recTime.setTypeface(bold);
+        recTime.setTextColor(C_GREEN);
+        recTime.setText("00:00");
+        recBox.addView(recTime, new LinearLayout.LayoutParams(-2, -2));
+        wave = new Waveform(this);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, dp(26), 1f);
+        wlp.setMarginStart(dp(8));
+        recBox.addView(wave, wlp);
+        bar.addView(recBox, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        FrameLayout send = lightCircle(Icons.send(this, C_GREEN), 44);
+        LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(dp(44), dp(44));
+        slp2.leftMargin = dp(6);
+        bar.addView(send, slp2);
+        send.setOnClickListener(v -> sendText());
+
+        barWrap.addView(bar, new LinearLayout.LayoutParams(-1, dp(56)));
+
+        root.addView(barWrap, new LinearLayout.LayoutParams(-1, -2));
+
+        return root;
+    }
+
+    void sendText() {
+        if (net == null) return;
+        String t = input.getText().toString().trim();
+        if (TextUtils.isEmpty(t)) return;
+        input.setText("");
+        net.sendText(t);
+    }
+
+    void applyAudioState() {
+        if (audio != null) {
+            audio.setSpeaker(audioState == 1);
+            audio.setOutputMuted(audioState == 2);
+        }
+        if (audioBtn == null) return;
+        audioBtn.removeAllViews();
+        View icon;
+        if (audioState == 0) {
+            icon = Icons.icon(this, "ic_ear.png", C_GREEN);
+        } else if (audioState == 1) {
+            icon = Icons.icon(this, "ic_speaker.png", C_GREEN);
+        } else {
+            icon = Icons.icon(this, "ic_mute.png", C_MUTED);
+        }
+        audioBtn.setBackground(roundStroke(C_LIGHT, 22, 0xFFC9ECDF, 1.2f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(23), dp(23));
+        lp.gravity = Gravity.CENTER;
+        audioBtn.addView(icon, lp);
+    }
+
+    void updateMicUi() {
+        if (micBtn == null || audio == null) return;
+        boolean open = audio.isOpenMic();
+        micBtn.removeAllViews();
+        View icon = Icons.icon(this, open ? "ic_mic_open.png" : "ic_mic_ptt.png", open ? C_RED : C_GREEN);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(23), dp(23));
+        lp.gravity = Gravity.CENTER;
+        micBtn.addView(icon, lp);
+        micBtn.setBackground(roundStroke(C_LIGHT, 22, 0xFFC9ECDF, 1.2f));
+        updateRecordingUi();
+    }
+
+    /** Live meter only while the push-to-talk button is held; the open mic keeps the normal field. */
+    void updateRecordingUi() {
+        if (audio == null) return;
+        setRecordingUi(audio.isTalking());
+    }
+
+    void setRecordingUi(boolean on) {
+        if (recBox == null || input == null) return;
+        if (on) {
+            int c = C_GREEN;
+            if (recBox.getVisibility() != View.VISIBLE) {
+                recStartAt = System.currentTimeMillis();
+                recTime.setText("00:00");
+                if (input.hasFocus()) {
+                    try {
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+                    } catch (Throwable ignored) {}
+                }
+                recBox.setVisibility(View.VISIBLE);
+                input.setVisibility(View.GONE);
+                recTicking = true;
+                ui.post(recTick);
+            }
+            recTime.setTextColor(c);
+            if (wave != null && wave.col != c) wave.reset(c);
+        } else if (recBox.getVisibility() == View.VISIBLE) {
+            recTicking = false;
+            recBox.setVisibility(View.GONE);
+            input.setVisibility(View.VISIBLE);
+        }
+    }
+
+    final Runnable recTick = new Runnable() {
+        @Override public void run() {
+            if (!recTicking || recTime == null) return;
+            long s = Math.max(0, (System.currentTimeMillis() - recStartAt) / 1000);
+            recTime.setText(String.format(Locale.US, "%02d:%02d", s / 60, s % 60));
+            if (wave != null && audio != null) wave.push(audio.getLevel());
+            ui.postDelayed(this, 80);
+        }
+    };
+
+    /** Live input meter: the newest bar is on the right, older bars slide left. */
+    class Waveform extends View {
+        final float[] h = new float[26];
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int col = C_GREEN;
+
+        Waveform(Context c) {
+            super(c);
+            java.util.Arrays.fill(h, 0.14f);
+            p.setColor(col);
+        }
+
+        void reset(int color) {
+            col = color;
+            p.setColor(color);
+            java.util.Arrays.fill(h, 0.14f);
+            invalidate();
+        }
+
+        void push(float v) {
+            System.arraycopy(h, 1, h, 0, h.length - 1);
+            h[h.length - 1] = Math.max(0.12f, Math.min(1f, v));
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas cv) {
+            float w = getWidth(), ht = getHeight();
+            int n = h.length;
+            float gap = dp(2.4f);
+            float bw = (w - gap * (n - 1)) / n;
+            if (bw <= 0) return;
+            float minB = ht * 0.18f;
+            for (int i = 0; i < n; i++) {
+                float bh = Math.max(minB, h[i] * ht);
+                float x = i * (bw + gap);
+                float y = (ht - bh) / 2f;
+                cv.drawRoundRect(new RectF(x, y, x + bw, y + bh), bw / 2f, bw / 2f, p);
+            }
+        }
+    }
+
+    void confirmExit() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("تقفل البرنامج؟")
+                .setMessage("هتخرج من الغرفة والكلام هيقف.")
+                .setPositiveButton("خروج", (d, w) -> exitApp())
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    void exitApp() {
+        try {
+            startService(new Intent(this, RoomService.class).setAction(RoomService.ACTION_STOP));
+        } catch (Throwable ignored) {}
+        try { if (net != null) net.stop(); } catch (Throwable ignored) {}
+        try { if (audio != null) audio.stop(); } catch (Throwable ignored) {}
+        net = null;
+        audio = null;
+        finishAndRemoveTask();
+    }
+
+    final android.content.BroadcastReceiver finishReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            try { finishAndRemoveTask(); } catch (Throwable ignored) {}
+        }
+    };
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (!finishReceiverOn) {
+            android.content.IntentFilter f = new android.content.IntentFilter(RoomService.ACTION_FINISH);
+            if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(finishReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(finishReceiver, f);
+            finishReceiverOn = true;
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (finishReceiverOn) {
+            try { unregisterReceiver(finishReceiver); } catch (Throwable ignored) {}
+            finishReceiverOn = false;
+        }
+    }
+
+    // ---------- start ----------
+    void beginRoom() {
+        if (inRoom && net != null) return;
+        String id = "q" + Long.toHexString(new Random().nextLong() & 0x7fffffffffffL);
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                mcLock = wm.createMulticastLock("qareeb");
+                mcLock.setReferenceCounted(true);
+                mcLock.acquire();
+            }
+        } catch (Throwable ignored) {}
+        bindToWifi();
+        String gw = null;
+        try {
+            WifiManager wm2 = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            android.net.DhcpInfo di = wm2 == null ? null : wm2.getDhcpInfo();
+            if (di != null && di.gateway != 0) gw = ipv4(di.gateway);
+        } catch (Throwable ignored) {}
+        net = new Net(id, myName, this, gw);
+        net.start();
+        audio = new AudioEngine();
+        audio.start(this, (pcm, len) -> { if (net != null) net.sendAudio(pcm, len); });
+        RoomService.net = net;
+        RoomService.audio = audio;
+        RoomService.myName = myName;
+        try {
+            RoomService.start(this, myName);
+        } catch (Throwable e) {
+            android.util.Log.e("Qareeb", "service start failed", e);
+            Toast.makeText(this, "الخدمة في الخلفية مش شغالة — البرنامج شغال بس وهو مفتوح", Toast.LENGTH_LONG).show();
+        }
+        applyAudioState();
+        updateMicUi();
+        startScreen.setVisibility(View.GONE);
+        roomScreen.setVisibility(View.VISIBLE);
+        inRoom = true;
+        addDateChip("اليوم");
+        ui.post(tick);
+    }
+
+    void bindToWifi() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            android.net.Network wifi = null;
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc != null && nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+                    wifi = n;
+                    break;
+                }
+            }
+            if (wifi != null) cm.bindProcessToNetwork(wifi);
+        } catch (Throwable ignored) {}
+    }
+
+    static String ipv4(int v) {
+        return (v & 0xff) + "." + ((v >> 8) & 0xff) + "." + ((v >> 16) & 0xff) + "." + ((v >> 24) & 0xff);
+    }
+
+    // ---------- net callbacks ----------
+    @Override public void onMessage(String senderId, String senderName, String text, boolean mine) {
+        ui.post(() -> addMessage(senderId, senderName, text, mine));
+    }
+
+    @Override public void onPeers() {
+        ui.post(this::updatePeers);
+    }
+
+    @Override public void onAudio(String senderId, byte[] pcm, int len) {
+        if (audio != null) audio.play(senderId, pcm, len);
+    }
+
+    // ---------- ui updates ----------
+    final Runnable tick = new Runnable() {
+        @Override public void run() {
+            updatePeers();
+            updateSpeaking();
+            ui.postDelayed(this, 600);
+        }
+    };
+
+    void updatePeers() {
+        if (net == null || avatarsRow == null) return;
+        List<Net.Peer> list = new ArrayList<>(net.peers());
+        countChip.setText((list.size() + 1) + " على الشبكة");
+        avatarsRow.removeAllViews();
+        avatarsRow.addView(avatar(myName, C_GREEN));
+        for (Net.Peer p : list) avatarsRow.addView(avatar(p.name, colorFor(p.id)));
+        if (list.isEmpty()) {
+            TextView t = tv("مستني حد يدخل الشبكة…", 10.5f, C_MUTED, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(6);
+            avatarsRow.addView(t, lp);
+        }
+    }
+
+    int colorFor(String id) {
+        int[] palette = {C_BLUE, C_ORANGE, 0xFF12896A, 0xFF8E44AD, 0xFF2C7A7B};
+        return palette[Math.abs(id.hashCode()) % palette.length];
+    }
+
+    View avatar(String name, int color) {
+        TextView t = tv(firstLetter(name), 12.5f, C_WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(round(color, 15.5f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(31), dp(31));
+        lp.leftMargin = dp(7);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    String firstLetter(String s) {
+        if (s == null || s.isEmpty()) return "؟";
+        return s.substring(0, 1);
+    }
+
+    void updateSpeaking() {
+        if (audio == null || speakingBanner == null) return;
+        long now = System.currentTimeMillis();
+        String name = null;
+        long best = 0;
+        if (net != null) {
+            for (Net.Peer p : net.peers()) {
+                if (now - p.lastAudio < 700 && p.lastAudio > best) {
+                    best = p.lastAudio;
+                    name = p.name;
+                }
+            }
+        }
+        if (audio.isTalking()) {
+            showBanner("إنت بتتكلم — صوتك واصل للكل", C_ORANGE, 0xFFFDF3DD);
+        } else if (name != null) {
+            showBanner(name + " بيتكلم دلوقتي", C_GREEN, C_LIGHT);
+        } else if (audio.isOpenMic()) {
+            showBanner("المايك مفتوح — صوتك واصل للكل", C_ORANGE, 0xFFFDF3DD);
+        } else {
+            speakingBanner.setVisibility(View.GONE);
+        }
+    }
+
+    void showBanner(String text, int color, int bg) {
+        speakingText.setText(text);
+        speakingText.setTextColor(color);
+        speakingBanner.setBackground(roundStroke(bg, 14, 0xFFE2EFE9, 1));
+        speakingBanner.setVisibility(View.VISIBLE);
+    }
+
+    void addDateChip(String text) {
+        TextView t = tv(text, 10.5f, 0xFF7B968D, false);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(round(0xFFE9F2EE, 10));
+        t.setPadding(dp(12), dp(3), dp(12), dp(3));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(6);
+        lp.bottomMargin = dp(4);
+        msgsBox.addView(t, lp);
+        scrollDown();
+    }
+
+    void addSystemLine(String text) {
+        TextView t = tv(text, 11, C_MUTED, false);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(roundStroke(0xFFEEF6F2, 12, 0xFFCFE4DC, 1));
+        t.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(6);
+        msgsBox.addView(t, lp);
+        scrollDown();
+    }
+
+    void addMessage(String senderId, String senderName, String text, boolean mine) {
+        long now = System.currentTimeMillis();
+        String groupKey = mine ? "me" : senderId;
+        boolean grouped = groupKey.equals(lastGroup) && (now - lastMsgAt) < 120000;
+        lastGroup = groupKey;
+        lastMsgAt = now;
+
+        LinearLayout bubble = col();
+        int tail = grouped ? 0 : (mine ? 2 : 1);
+        bubble.setBackground(new Bubble(mine ? C_GREEN : C_WHITE,
+                mine ? 0 : 0xFFE6F0EC, dp(1), dp(10), tail, dp(7)));
+        int padSide = dp(10);
+        bubble.setPadding(padSide + (tail == 1 ? dp(7) : 0), dp(6), padSide + (tail == 2 ? dp(7) : 0), dp(4));
+
+        if (!mine && !grouped) {
+            TextView who = tv(senderName, 11.5f, colorFor(senderId), true);
+            bubble.addView(who);
+        }
+        TextView body = tv(text, 13, mine ? C_WHITE : 0xFF173D34, false);
+        body.setLineSpacing(dp(1), 1f);
+        int maxW = (int) (getResources().getDisplayMetrics().widthPixels * 0.70f);
+        body.setMaxWidth(maxW);
+        bubble.addView(body);
+
+        String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        TextView t = tv((mine ? "✓✓  " : "") + time, 9.5f, mine ? 0x99FFFFFF : 0x99000000, false);
+        t.setGravity(Gravity.LEFT);
+        bubble.addView(t);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = mine ? Gravity.START : Gravity.END;
+        lp.topMargin = grouped ? dp(2) : dp(7);
+        msgsBox.addView(bubble, lp);
+        scrollDown();
+    }
+
+    void scrollDown() {
+        msgsScroll.post(() -> msgsScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    void showDiagnostics() {
+        if (net == null) return;
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        sb.append("اسمك: ").append(myName).append("\n\n");
+        if (net.peers().isEmpty()) {
+            sb.append("مفيش أجهزة ظاهرة على الشبكة.");
+        } else {
+            for (Net.Peer p : net.peers()) {
+                sb.append(p.name).append("\n");
+                sb.append("IP: ").append(p.ip == null ? "—" : p.ip).append("\n");
+                sb.append("إشارة: ").append((now - p.lastHello) / 1000).append(" ث");
+                sb.append(" · رسايل: ").append(p.lastMsg == 0 ? "—" : ((now - p.lastMsg) / 1000) + " ث");
+                sb.append(" · صوت: ").append(p.lastAudio == 0 ? "—" : ((now - p.lastAudio) / 1000) + " ث");
+                sb.append("\n\n");
+            }
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("تشخيص الشبكة")
+                .setMessage(sb.toString())
+                .setPositiveButton("تمام", null)
+                .show();
+    }
+
+    void showLastCrash() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), QareebApp.CRASH_FILE);
+            if (!f.exists()) return;
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            f.delete();
+            String text = new String(bo.toByteArray(), "UTF-8");
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("آخر مرة البرنامج وقع — ابعتلي الصورة دي")
+                    .setMessage(text.length() > 3000 ? text.substring(0, 3000) : text)
+                    .setPositiveButton("تمام", null)
+                    .show();
+        } catch (Throwable ignored) {}
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (RoomService.instance == null) {
+            try { if (net != null) net.stop(); } catch (Throwable ignored) {}
+            try { if (audio != null) audio.stop(); } catch (Throwable ignored) {}
+        } else if (net != null) {
+            net.setListener(null);
+        }
+        try { if (mcLock != null) mcLock.release(); } catch (Throwable ignored) {}
+        ui.removeCallbacksAndMessages(null);
+    }
+}
