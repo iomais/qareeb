@@ -58,6 +58,17 @@ public class MainActivity extends Activity implements Net.Listener {
     WifiManager.MulticastLock mcLock;
     final Handler ui = new Handler(Looper.getMainLooper());
     Typeface regular, bold;
+
+    /** The screen that is currently on, so the service can close it on exit. */
+    static MainActivity current;
+
+    static void closeIfOpen() {
+        final MainActivity a = current;
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            try { a.finishAndRemoveTask(); } catch (Throwable ignored) {}
+        });
+    }
     String myName = "";
     String deviceName = "";
     int audioState = 1; // 0 earpiece, 1 speaker, 2 mute
@@ -68,6 +79,7 @@ public class MainActivity extends Activity implements Net.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        current = this;
         try {
             init();
         } catch (Throwable e) {
@@ -126,6 +138,10 @@ public class MainActivity extends Activity implements Net.Listener {
             updateMicUi();
             applyAudioState();
             ui.post(tick);
+        } else if (RoomService.exited(this)) {
+            // the user closed the app on purpose: wait for a tap on "ابدأ"
+            startScreen.setVisibility(View.VISIBLE);
+            roomScreen.setVisibility(View.GONE);
         } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             myName = deviceName;
             ui.post(this::beginRoom);
@@ -566,14 +582,13 @@ public class MainActivity extends Activity implements Net.Listener {
     }
 
     void exitApp() {
+        try { RoomService.exitEverything(getApplicationContext()); } catch (Throwable ignored) {}
         try {
             startService(new Intent(this, RoomService.class).setAction(RoomService.ACTION_STOP));
         } catch (Throwable ignored) {}
-        try { if (net != null) net.stop(); } catch (Throwable ignored) {}
-        try { if (audio != null) audio.stop(); } catch (Throwable ignored) {}
         net = null;
         audio = null;
-        finishAndRemoveTask();
+        try { finishAndRemoveTask(); } catch (Throwable ignored) {}
     }
 
     final android.content.BroadcastReceiver finishReceiver = new android.content.BroadcastReceiver() {
@@ -603,6 +618,7 @@ public class MainActivity extends Activity implements Net.Listener {
     // ---------- start ----------
     void beginRoom() {
         if (inRoom && net != null) return;
+        RoomService.clearExited(this);
         String id = "q" + Long.toHexString(new Random().nextLong() & 0x7fffffffffffL);
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -861,6 +877,7 @@ public class MainActivity extends Activity implements Net.Listener {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        if (current == this) current = null;
         if (RoomService.instance == null) {
             try { if (net != null) net.stop(); } catch (Throwable ignored) {}
             try { if (audio != null) audio.stop(); } catch (Throwable ignored) {}
