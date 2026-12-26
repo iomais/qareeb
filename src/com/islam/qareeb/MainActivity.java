@@ -53,6 +53,9 @@ public class MainActivity extends Activity implements Net.Listener {
     Waveform wave;
     boolean recTicking;
     long recStartAt;
+    /** hold this long on the talk button before anything starts */
+    static final long HOLD_MS = 500;
+    boolean micPressed = false;
     Net net;
     AudioEngine audio;
     WifiManager.MulticastLock mcLock;
@@ -369,25 +372,29 @@ public class MainActivity extends Activity implements Net.Listener {
                 if (audio == null) return false;
                 if (e.getAction() == MotionEvent.ACTION_DOWN) {
                     downAt = System.currentTimeMillis();
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    micPressed = true;
                     v.setAlpha(0.75f);
-                    if (!audio.isOpenMic()) audio.setTalking(true);
-                    updateRecordingUi();
-                    updateSpeaking();
+                    // nothing happens on touch: the room only opens after HOLD_MS
+                    if (!audio.isOpenMic()) ui.postDelayed(startTalk, HOLD_MS);
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
                     v.setAlpha(1f);
+                    micPressed = false;
+                    ui.removeCallbacks(startTalk);
                     long held = System.currentTimeMillis() - downAt;
-                    if (e.getAction() == MotionEvent.ACTION_UP && held < 350) {
-                        // a tap flips the mic mode: push-to-talk <-> open mic
+                    boolean wasTalking = audio.isTalking();
+                    if (e.getAction() == MotionEvent.ACTION_UP && held < HOLD_MS) {
+                        // a quick tap: short buzz and flip the mic mode (no recording)
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         boolean open = !audio.isOpenMic();
                         audio.setTalking(false);
                         audio.setOpenMic(open);
                     } else {
                         audio.setTalking(false);
                     }
-                    updateMicUi();
+                    if (wasTalking) updateMicUi();
+                    else updateRecordingUi();
                     updateSpeaking();
                     return true;
                 }
@@ -494,6 +501,18 @@ public class MainActivity extends Activity implements Net.Listener {
         setRecordingUi(audio.isTalking());
     }
 
+    /** Fires only after the talk button has been held for HOLD_MS. */
+    final Runnable startTalk = new Runnable() {
+        @Override public void run() {
+            if (audio == null || !micPressed || audio.isOpenMic()) return;
+            if (audio.isTalking()) return;
+            if (micBtn != null) micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            audio.setTalking(true);
+            updateMicUi(); // shows the meter and resets the timer to 00:00
+            updateSpeaking();
+        }
+    };
+
     void setRecordingUi(boolean on) {
         if (recBox == null || input == null) return;
         if (on) {
@@ -596,6 +615,13 @@ public class MainActivity extends Activity implements Net.Listener {
             try { finishAndRemoveTask(); } catch (Throwable ignored) {}
         }
     };
+
+    /** Back never closes the room: it only sends the screen to the background. */
+    @Override public void onBackPressed() {
+        try {
+            moveTaskToBack(true);
+        } catch (Throwable ignored) {}
+    }
 
     @Override protected void onResume() {
         super.onResume();

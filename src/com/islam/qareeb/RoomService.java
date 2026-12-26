@@ -98,6 +98,9 @@ public class RoomService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        // a null intent means the system restarted us after killing the process:
+        // bring the screen back so the room reconnects by itself
+        if (intent == null && !exited(this)) launchApp();
         try {
             startForeground(NOTIF_ID, buildNotification());
         } catch (Throwable e) {
@@ -106,6 +109,22 @@ public class RoomService extends Service {
             return START_NOT_STICKY;
         }
         return START_STICKY;
+    }
+
+    /** Opens the room screen from the background (best effort; the notification stays either way). */
+    private void launchApp() {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(i);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        // swiping the app out of recents must not end the room
+        if (exited(this)) return;
+        launchApp();
     }
 
     private void createChannel() {
