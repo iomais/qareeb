@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.islam.qareeb" android:versionCode="6" android:versionName="0.6">
+    package="com.islam.qareeb" android:versionCode="7" android:versionName="0.7">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -23,6 +23,7 @@
         </activity>
         <service android:name=".RoomService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="microphone"/>
     </application>
 </manifest>
