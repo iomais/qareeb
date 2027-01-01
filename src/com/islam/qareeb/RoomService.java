@@ -18,6 +18,8 @@ public class RoomService extends Service {
 
     static final int NOTIF_ID = 41;
     static final String ACTION_STOP = "com.islam.qareeb.STOP";
+    static final String ACTION_TALK = "com.islam.qareeb.TALK";
+    static final String ACTION_RING = "com.islam.qareeb.RING";
     static final String ACTION_FINISH = "com.islam.qareeb.FINISH";
     static final String CH = "qareeb_room";
     static final String PREFS = "qareeb";
@@ -27,6 +29,38 @@ public class RoomService extends Service {
     static Net net;
     static AudioEngine audio;
     static String myName = "";
+
+    /** what the notification says right now, and the two buttons it offers */
+    static volatile boolean talking, ringing;
+    static Runnable onTalkToggle, onRingToggle;
+
+    /** The screen owns the mic and the bell, so it hands the notification buttons these two actions. */
+    static void bindActions(Runnable talk, Runnable ring) {
+        onTalkToggle = talk;
+        onRingToggle = ring;
+    }
+
+    static void setTalking(Context c, boolean on) {
+        if (talking == on) return;
+        talking = on;
+        refresh(c);
+    }
+
+    static void setRinging(Context c, boolean on) {
+        if (ringing == on) return;
+        ringing = on;
+        refresh(c);
+    }
+
+    /** Redraws the ongoing notification with the current state (lock screen included). */
+    static void refresh(Context c) {
+        RoomService s = instance;
+        if (s == null || c == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(NOTIF_ID, s.buildNotification());
+        } catch (Throwable ignored) {}
+    }
 
     static void start(Context c, String name) {
         myName = name;
@@ -91,6 +125,18 @@ public class RoomService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_TALK.equals(intent.getAction())) {
+            Runnable r = onTalkToggle;
+            if (r != null) r.run();
+            else launchApp();          // the screen is closed: nothing to toggle, so bring it back
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_RING.equals(intent.getAction())) {
+            Runnable r = onRingToggle;
+            if (r != null) r.run();
+            else launchApp();
+            return START_STICKY;
+        }
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             sendBroadcast(new Intent(ACTION_FINISH));
             exitEverything(this);
@@ -140,19 +186,21 @@ public class RoomService extends Service {
     private Notification buildNotification() {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), flags);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, LockActivity.class), flags);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CH)
                 : new Notification.Builder(this);
-        Intent stop = new Intent(this, RoomService.class).setAction(ACTION_STOP);
-        int sflags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) sflags |= PendingIntent.FLAG_IMMUTABLE;
-        b.addAction(0, "خروج", PendingIntent.getService(this, 1, stop, sflags));
+        String line = ringing ? "الرنين شغال — كل الأجهزة بترن"
+                : talking ? "بيتكلم دلوقتي"
+                : "إنت في الغرفة — النص والكلام شغالين";
         b.setContentTitle("قريب")
-                .setContentText("إنت في الغرفة — النص والكلام شغالين")
+                .setContentText(line)
                 .setSmallIcon(R.drawable.ic_stat_qareeb)
                 .setOngoing(true)
-                .setContentIntent(pi);
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setContentIntent(pi)
+                .setFullScreenIntent(pi, true);
         return b.build();
     }
 
