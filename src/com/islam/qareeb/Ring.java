@@ -87,6 +87,7 @@ public class Ring {
             afd.close();
             p.setLooping(true);
             p.prepare();
+            p.seekTo(0);
             p.start();
             mp = p;
             return;
@@ -101,18 +102,18 @@ public class Ring {
             p.setDataSource(c, uri);
             p.setLooping(true);
             p.prepare();
+            p.seekTo(0);
             p.start();
             mp = p;
         } catch (Throwable ignored) {}
     }
 
     private static void stopTone() {
-        try {
-            if (mp != null) {
-                if (mp.isPlaying()) mp.stop();
-                mp.release();
-            }
-        } catch (Throwable ignored) {}
+        MediaPlayer old = mp;
         mp = null;
+        if (old == null) return;
+        try { if (old.isPlaying()) old.stop(); } catch (Throwable ignored) {}
+        try { old.reset(); } catch (Throwable ignored) {}
+        try { old.release(); } catch (Throwable ignored) {}
     }
 }

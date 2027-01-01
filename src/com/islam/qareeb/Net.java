@@ -116,19 +116,18 @@ public class Net {
     }
 
     /** Text goes out on a worker thread: a socket send on the UI thread is refused by Android. */
+    private int ringSeq = 0;
+    private final Map<String, Integer> lastRingSeq = new ConcurrentHashMap<>();
+
     /** Starts the ring on every other device in the room (the sender never rings itself). */
-    public void sendRingStart() {
-        final byte[] data = ("R" + SEP + myId + SEP + "1").getBytes(StandardCharsets.UTF_8);
-        sender.execute(() -> {
-            sendAll(sock, PORT, data);
-            try { Thread.sleep(140); } catch (InterruptedException ignored) {}
-            sendAll(sock, PORT, data);
-        });
-    }
+    public void sendRingStart() { sendRing("1"); }
 
     /** Stops the ring on every other device, the moment the bell is released. */
-    public void sendRingStop() {
-        final byte[] data = ("R" + SEP + myId + SEP + "0").getBytes(StandardCharsets.UTF_8);
+    public void sendRingStop() { sendRing("0"); }
+
+    private void sendRing(String state) {
+        final int seq = ++ringSeq;
+        final byte[] data = ("R" + SEP + myId + SEP + state + SEP + seq).getBytes(StandardCharsets.UTF_8);
         sender.execute(() -> {
             sendAll(sock, PORT, data);
             try { Thread.sleep(140); } catch (InterruptedException ignored) {}
@@ -228,6 +227,16 @@ public class Net {
                     Peer peer = peers.get(f[1]);
                     if (peer != null) peer.lastSeen = System.currentTimeMillis();
                     boolean stop = f.length >= 3 && "0".equals(f[2]);
+                    // a late duplicate must not undo a newer command
+                    if (f.length >= 4) {
+                        int seq;
+                        try { seq = Integer.parseInt(f[3].trim()); } catch (Exception e) { seq = -1; }
+                        if (seq >= 0) {
+                            Integer prev = lastRingSeq.get(f[1]);
+                            if (prev != null && seq <= prev) continue;
+                            lastRingSeq.put(f[1], seq);
+                        }
+                    }
                     if (stop) Ring.stop();
                     else Ring.start(QareebApp.ctx);
                 } else if (f.length >= 6 && "M".equals(f[0])) {

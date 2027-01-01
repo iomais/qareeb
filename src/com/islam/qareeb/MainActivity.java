@@ -54,6 +54,10 @@ public class MainActivity extends Activity implements Net.Listener {
     FrameLayout micBtn, audioBtn, sendBtn;
     View ringBtn;
     Vibrator holdVib;
+    boolean ringPressed;
+    /** one short pulse every BUZZ_EVERY_MS while the bell is held */
+    static final long BUZZ_MS = 80;
+    static final long BUZZ_EVERY_MS = 600;
     EditText input;
     LinearLayout recBox;
     TextView recTime;
@@ -512,22 +516,41 @@ public class MainActivity extends Activity implements Net.Listener {
         net.sendRingStop();
     }
 
-    /** A light buzz on this phone while the bell is held, so the sender feels it too. */
-    void startHoldBuzz() {
+    /**
+     * A light, clearly stepped buzz on this phone while the bell is held: one 80 ms
+     * pulse, then 520 ms of silence, driven by the UI handler rather than a repeating
+     * waveform (motors smooth short waveform gaps into a continuous hum).
+     */
+    final Runnable buzzTick = new Runnable() {
+        @Override public void run() {
+            if (!ringPressed) return;
+            buzzOnce();
+            ui.postDelayed(this, BUZZ_EVERY_MS);
+        }
+    };
+
+    void buzzOnce() {
         try {
             if (holdVib == null) holdVib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
             if (holdVib == null || !holdVib.hasVibrator()) return;
-            // clearly stepped: a 60 ms pulse, then 340 ms of silence (400 ms per cycle)
-            long[] pattern = {0, 60, 340};
             if (android.os.Build.VERSION.SDK_INT >= 26) {
-                holdVib.vibrate(VibrationEffect.createWaveform(pattern, new int[]{0, 80, 0}, 0));
+                holdVib.vibrate(VibrationEffect.createOneShot(BUZZ_MS, 90));
             } else {
-                holdVib.vibrate(pattern, 0);
+                holdVib.vibrate(BUZZ_MS);
             }
         } catch (Throwable ignored) {}
     }
 
+    void startHoldBuzz() {
+        ringPressed = true;
+        ui.removeCallbacks(buzzTick);
+        buzzOnce();
+        ui.postDelayed(buzzTick, BUZZ_EVERY_MS);
+    }
+
     void stopHoldBuzz() {
+        ringPressed = false;
+        ui.removeCallbacks(buzzTick);
         try { if (holdVib != null) holdVib.cancel(); } catch (Throwable ignored) {}
     }
 
@@ -858,6 +881,8 @@ public class MainActivity extends Activity implements Net.Listener {
         if (net == null || avatarsRow == null) return;
         List<Net.Peer> list = new ArrayList<>(net.peers());
         countChip.setText((list.size() + 1) + " على الشبكة");
+        // rebuilding the row mid-press would cancel the bell gesture, so leave it alone
+        if (ringPressed) return;
         avatarsRow.removeAllViews();
         avatarsRow.addView(avatar(net == null ? "" : net.id(), myName, C_GREEN));
         for (Net.Peer p : list) avatarsRow.addView(avatar(p.id, p.name, colorFor(p.id)));
