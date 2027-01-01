@@ -147,6 +147,32 @@ public class Icons {
     }
 
 
+    public static View bell(final Context c, final int color) {
+        return new View(c) {
+            @Override protected void onDraw(Canvas cv) {
+                float w = getWidth(), h = getHeight();
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setColor(color);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(getContext(), 1.9f));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                Path body = new Path();
+                body.moveTo(w * 0.20f, h * 0.72f);
+                body.lineTo(w * 0.30f, h * 0.59f);
+                body.lineTo(w * 0.30f, h * 0.42f);
+                body.cubicTo(w * 0.30f, h * 0.24f, w * 0.42f, h * 0.17f, w * 0.50f, h * 0.17f);
+                body.cubicTo(w * 0.58f, h * 0.17f, w * 0.70f, h * 0.24f, w * 0.70f, h * 0.42f);
+                body.lineTo(w * 0.70f, h * 0.59f);
+                body.lineTo(w * 0.80f, h * 0.72f);
+                body.close();
+                cv.drawPath(body, p);
+                cv.drawArc(new RectF(w * 0.40f, h * 0.72f, w * 0.60f, h * 0.86f), 0, 180, false, p);
+                cv.drawLine(w * 0.50f, h * 0.17f, w * 0.50f, h * 0.10f, p);
+            }
+        };
+    }
+
     public static View power(final Context c, final int color) {
         return new View(c) {
             @Override protected void onDraw(Canvas cv) {

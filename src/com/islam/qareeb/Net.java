@@ -116,6 +116,26 @@ public class Net {
     }
 
     /** Text goes out on a worker thread: a socket send on the UI thread is refused by Android. */
+    /** Starts the ring on every other device in the room (the sender never rings itself). */
+    public void sendRingStart() {
+        final byte[] data = ("R" + SEP + myId + SEP + "1").getBytes(StandardCharsets.UTF_8);
+        sender.execute(() -> {
+            sendAll(sock, PORT, data);
+            try { Thread.sleep(140); } catch (InterruptedException ignored) {}
+            sendAll(sock, PORT, data);
+        });
+    }
+
+    /** Stops the ring on every other device, the moment the bell is released. */
+    public void sendRingStop() {
+        final byte[] data = ("R" + SEP + myId + SEP + "0").getBytes(StandardCharsets.UTF_8);
+        sender.execute(() -> {
+            sendAll(sock, PORT, data);
+            try { Thread.sleep(140); } catch (InterruptedException ignored) {}
+            sendAll(sock, PORT, data);
+        });
+    }
+
     public void sendText(final String text) {
         final String mid = myId + "-" + (++seq);
         final byte[] data = ("M" + SEP + "0" + SEP + myId + SEP + mid + SEP + myName + SEP + text)
@@ -203,6 +223,13 @@ public class Net {
                     peer.lastSeen = System.currentTimeMillis();
                     peer.lastHello = peer.lastSeen;
                     if (added) notifyPeers();
+                } else if (f.length >= 2 && "R".equals(f[0])) {
+                    if (f[1].equals(myId)) continue;
+                    Peer peer = peers.get(f[1]);
+                    if (peer != null) peer.lastSeen = System.currentTimeMillis();
+                    boolean stop = f.length >= 3 && "0".equals(f[2]);
+                    if (stop) Ring.stop();
+                    else Ring.start(QareebApp.ctx);
                 } else if (f.length >= 6 && "M".equals(f[0])) {
                     String hop = f[1];
                     String id = f[2];

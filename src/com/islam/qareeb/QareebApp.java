@@ -1,6 +1,7 @@
 package com.islam.qareeb;
 
 import android.app.Application;
+import android.content.Context;
 
 import java.io.FileOutputStream;
 import java.io.PrintWriter;
@@ -10,9 +11,12 @@ import java.io.StringWriter;
 public class QareebApp extends Application {
 
     static final String CRASH_FILE = "crash.txt";
+    /** application context, so the ring can fire with no screen open */
+    static Context ctx;
 
     @Override public void onCreate() {
         super.onCreate();
+        ctx = getApplicationContext();
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             try {

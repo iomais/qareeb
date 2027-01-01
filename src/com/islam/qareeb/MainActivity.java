@@ -14,6 +14,8 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -50,6 +52,8 @@ public class MainActivity extends Activity implements Net.Listener {
     TextView countChip, speakingText;
     ScrollView msgsScroll;
     FrameLayout micBtn, audioBtn, sendBtn;
+    View ringBtn;
+    Vibrator holdVib;
     EditText input;
     LinearLayout recBox;
     TextView recTime;
@@ -319,6 +323,7 @@ public class MainActivity extends Activity implements Net.Listener {
         top.addView(h);
 
         countChip = tv("0 على الشبكة", 11.5f, C_GREEN, true);
+        countChip.setMaxLines(1);
         countChip.setBackground(roundStroke(C_LIGHT, 12, 0xFFD3ECE2, 1));
         countChip.setPadding(dp(10), dp(4), dp(10), dp(4));
         countChip.setOnClickListener(v -> showDiagnostics());
@@ -329,6 +334,7 @@ public class MainActivity extends Activity implements Net.Listener {
         top.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
 
         fastBtn = tv("سريع", 11.5f, C_GREEN, true);
+        fastBtn.setMaxLines(1);
         fastBtn.setGravity(Gravity.CENTER);
         fastBtn.setPadding(dp(11), dp(6), dp(11), dp(6));
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-2, -2);
@@ -492,6 +498,37 @@ public class MainActivity extends Activity implements Net.Listener {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(44 * 0.57f), dp(44 * 0.57f));
         lp.gravity = Gravity.CENTER;
         sendBtn.addView(icon, lp);
+    }
+
+    /** Hold the bell: other devices ring while it is held, and stop the moment it is released. */
+    void startRinging() {
+        if (net == null) return;
+        if (ringBtn != null) ringBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        net.sendRingStart();
+    }
+
+    void stopRinging() {
+        if (net == null) return;
+        net.sendRingStop();
+    }
+
+    /** A light buzz on this phone while the bell is held, so the sender feels it too. */
+    void startHoldBuzz() {
+        try {
+            if (holdVib == null) holdVib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (holdVib == null || !holdVib.hasVibrator()) return;
+            // clearly stepped: a 60 ms pulse, then 340 ms of silence (400 ms per cycle)
+            long[] pattern = {0, 60, 340};
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                holdVib.vibrate(VibrationEffect.createWaveform(pattern, new int[]{0, 80, 0}, 0));
+            } else {
+                holdVib.vibrate(pattern, 0);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    void stopHoldBuzz() {
+        try { if (holdVib != null) holdVib.cancel(); } catch (Throwable ignored) {}
     }
 
     void sendText() {
@@ -689,6 +726,7 @@ public class MainActivity extends Activity implements Net.Listener {
 
     void exitApp() {
         releaseFastWifi();
+        stopHoldBuzz();
         try { RoomService.exitEverything(getApplicationContext()); } catch (Throwable ignored) {}
         try {
             startService(new Intent(this, RoomService.class).setAction(RoomService.ACTION_STOP));
@@ -829,6 +867,41 @@ public class MainActivity extends Activity implements Net.Listener {
             lp.rightMargin = dp(6);
             avatarsRow.addView(t, lp);
         }
+        // the ring button sits at the far end of the same row, opposite the avatars
+        avatarsRow.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+        if (ringBtn == null) ringBtn = buildRingBtn();
+        avatarsRow.addView(ringBtn);
+    }
+
+    /** A bell in a light circle, same family as the audio buttons. Hold it to ring the room. */
+    View buildRingBtn() {
+        // exactly the exit button's look: pale red circle, red border, red icon
+        final FrameLayout f = new FrameLayout(this);
+        f.setBackground(roundStroke(0xFFFDEDEA, 18, 0xFFF3D3CC, 1));
+        View icon = Icons.bell(this, 0xFFB33A2B);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(19), dp(19));
+        ilp.gravity = Gravity.CENTER;
+        f.addView(icon, ilp);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        f.setLayoutParams(lp);
+        f.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    v.setAlpha(0.7f);
+                    startRinging();
+                    startHoldBuzz();
+                    return true;
+                }
+                if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                    v.setAlpha(1f);
+                    stopRinging();
+                    stopHoldBuzz();
+                    return true;
+                }
+                return false;
+            }
+        });
+        return f;
     }
 
     int colorFor(String id) {
