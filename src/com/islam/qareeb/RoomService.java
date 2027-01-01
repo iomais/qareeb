@@ -150,7 +150,7 @@ public class RoomService extends Service {
         b.addAction(0, "خروج", PendingIntent.getService(this, 1, stop, sflags));
         b.setContentTitle("قريب")
                 .setContentText("إنت في الغرفة — النص والكلام شغالين")
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_qareeb)
                 .setOngoing(true)
                 .setContentIntent(pi);
         return b.build();
