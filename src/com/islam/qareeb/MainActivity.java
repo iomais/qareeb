@@ -55,6 +55,8 @@ public class MainActivity extends Activity implements Net.Listener {
     long recStartAt;
     /** hold this long on the talk button before anything starts */
     static final long HOLD_MS = 500;
+    /** sender id -> the bubble name view, so a renamed device updates everywhere at once */
+    final java.util.HashMap<String, TextView> whoViews = new java.util.HashMap<>();
     boolean micPressed = false;
     Net net;
     AudioEngine audio;
@@ -731,8 +733,8 @@ public class MainActivity extends Activity implements Net.Listener {
         List<Net.Peer> list = new ArrayList<>(net.peers());
         countChip.setText((list.size() + 1) + " على الشبكة");
         avatarsRow.removeAllViews();
-        avatarsRow.addView(avatar(myName, C_GREEN));
-        for (Net.Peer p : list) avatarsRow.addView(avatar(p.name, colorFor(p.id)));
+        avatarsRow.addView(avatar(net == null ? "" : net.id(), myName, C_GREEN));
+        for (Net.Peer p : list) avatarsRow.addView(avatar(p.id, p.name, colorFor(p.id)));
         if (list.isEmpty()) {
             TextView t = tv("مستني حد يدخل الشبكة…", 10.5f, C_MUTED, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -746,14 +748,103 @@ public class MainActivity extends Activity implements Net.Listener {
         return palette[Math.abs(id.hashCode()) % palette.length];
     }
 
-    View avatar(String name, int color) {
-        TextView t = tv(firstLetter(name), 12.5f, C_WHITE, true);
+    View avatar(final String id, final String original, int color) {
+        TextView t = tv(firstLetter(localName(id, original)), 12.5f, C_WHITE, true);
         t.setGravity(Gravity.CENTER);
         t.setBackground(round(color, 15.5f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(31), dp(31));
         lp.leftMargin = dp(7);
         t.setLayoutParams(lp);
+        t.setOnClickListener(v -> showRenameDialog(id, original));
         return t;
+    }
+
+    // ---------- local device names (this phone only) ----------
+
+    String localName(String id, String fallback) {
+        try {
+            String v = getSharedPreferences(RoomService.PREFS, MODE_PRIVATE).getString("name_" + id, "");
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        } catch (Throwable ignored) {}
+        return fallback;
+    }
+
+    void saveLocalName(String id, String name) {
+        try {
+            getSharedPreferences(RoomService.PREFS, MODE_PRIVATE).edit()
+                    .putString("name_" + id, name == null ? "" : name.trim()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /** Repaints every place a device name is already on screen. */
+    void refreshNames() {
+        for (java.util.Map.Entry<String, TextView> e : whoViews.entrySet()) {
+            TextView v = e.getValue();
+            Object tag = v.getTag();
+            v.setText(localName(e.getKey(), tag == null ? "" : tag.toString()));
+        }
+        updatePeers();
+    }
+
+    void showRenameDialog(final String id, final String original) {
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        LinearLayout card = col();
+        card.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        card.setBackground(round(0xFFFFFFFF, 20));
+        card.setPadding(dp(20), dp(18), dp(20), dp(14));
+
+        card.addView(tv("اسم الجهاز", 17, C_TEXT, true));
+        TextView hint = tv("الاسم اللي هيظهر لك للجهاز ده — على موبايلك إنت بس.", 12, C_MUTED, false);
+        hint.setPadding(0, dp(6), 0, dp(12));
+        card.addView(hint);
+
+        final EditText f = new EditText(this);
+        f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        f.setTypeface(regular);
+        f.setTextColor(C_TEXT);
+        f.setHint(original);
+        f.setHintTextColor(0xFF8FA8A1);
+        f.setSingleLine(true);
+        f.setTextDirection(View.TEXT_DIRECTION_RTL);
+        f.setBackground(roundStroke(0xFFF2F8F5, 14, 0xFFE2EFE9, 1.4f));
+        f.setPadding(dp(12), dp(10), dp(12), dp(10));
+        String cur = localName(id, "");
+        if (!cur.isEmpty()) f.setText(cur);
+        card.addView(f);
+
+        LinearLayout btns = row();
+        btns.setPadding(0, dp(14), 0, 0);
+
+        TextView ok = tv("حفظ", 14, C_WHITE, true);
+        ok.setGravity(Gravity.CENTER);
+        ok.setBackground(round(C_GREEN, 12));
+        ok.setPadding(dp(20), dp(10), dp(20), dp(10));
+        ok.setOnClickListener(v -> {
+            saveLocalName(id, f.getText().toString());
+            refreshNames();
+            dlg.dismiss();
+        });
+        btns.addView(ok);
+
+        TextView cancel = tv("إلغاء", 14, C_MUTED, true);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setBackground(round(0xFFF2F8F5, 12));
+        cancel.setPadding(dp(20), dp(10), dp(20), dp(10));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.leftMargin = dp(10);
+        cancel.setOnClickListener(v -> dlg.dismiss());
+        btns.addView(cancel, clp);
+
+        card.addView(btns);
+        dlg.setContentView(card);
+        dlg.show();
+        try {
+            if (dlg.getWindow() != null) {
+                dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+                int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
+                dlg.getWindow().setLayout(w, -2);
+            }
+        } catch (Throwable ignored) {}
     }
 
     String firstLetter(String s) {
@@ -770,7 +861,7 @@ public class MainActivity extends Activity implements Net.Listener {
             for (Net.Peer p : net.peers()) {
                 if (now - p.lastAudio < 700 && p.lastAudio > best) {
                     best = p.lastAudio;
-                    name = p.name;
+                    name = localName(p.id, p.name);
                 }
             }
         }
@@ -832,7 +923,10 @@ public class MainActivity extends Activity implements Net.Listener {
         bubble.setPadding(padSide + (tail == 1 ? dp(7) : 0), dp(6), padSide + (tail == 2 ? dp(7) : 0), dp(4));
 
         if (!mine && !grouped) {
-            TextView who = tv(senderName, 11.5f, colorFor(senderId), true);
+            TextView who = tv(localName(senderId, senderName), 11.5f, colorFor(senderId), true);
+            who.setTag(senderName);
+            if (whoViews.size() > 300) whoViews.clear();
+            whoViews.put(senderId, who);
             bubble.addView(who);
         }
         TextView body = tv(text, 13, mine ? C_WHITE : 0xFF173D34, false);
