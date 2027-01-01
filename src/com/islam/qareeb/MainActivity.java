@@ -14,8 +14,10 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -41,12 +43,13 @@ public class MainActivity extends Activity implements Net.Listener {
 
     static final int C_GREEN = 0xFF0D8563, C_TEXT = 0xFF123A31, C_MUTED = 0xFF6F8D84,
             C_LIGHT = 0xFFEAF7F1, C_BG = 0xFFF7FBF9, C_WHITE = 0xFFFFFFFF,
-            C_BLUE = 0xFF3B63C9, C_ORANGE = 0xFFC9821A, C_RED = 0xFFC33F2B;
+            C_BLUE = 0xFF3B63C9, C_ORANGE = 0xFFC9821A, C_RED = 0xFFC33F2B,
+            C_SEND_OFF = 0xFFA9B5B1;
 
     LinearLayout container, startScreen, roomScreen, avatarsRow, msgsBox, speakingBanner;
     TextView countChip, speakingText;
     ScrollView msgsScroll;
-    FrameLayout micBtn, audioBtn;
+    FrameLayout micBtn, audioBtn, sendBtn;
     EditText input;
     LinearLayout recBox;
     TextView recTime;
@@ -441,6 +444,11 @@ public class MainActivity extends Activity implements Net.Listener {
         input.setBackground(null);
         input.setPadding(dp(6), 0, dp(6), 0);
         bar.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable e) { updateSendState(); }
+        });
 
         // recording state: the field turns into a live level meter + a timer
         recBox = row();
@@ -464,6 +472,8 @@ public class MainActivity extends Activity implements Net.Listener {
         slp2.leftMargin = dp(6);
         bar.addView(send, slp2);
         send.setOnClickListener(v -> sendText());
+        sendBtn = send;
+        updateSendState();
 
         barWrap.addView(bar, new LinearLayout.LayoutParams(-1, dp(56)));
 
@@ -472,11 +482,24 @@ public class MainActivity extends Activity implements Net.Listener {
         return root;
     }
 
+    /** The send arrow is grey and disabled until there is text to send, then green again. */
+    void updateSendState() {
+        if (sendBtn == null || input == null) return;
+        boolean has = input.getText().toString().trim().length() > 0;
+        sendBtn.setEnabled(has);
+        sendBtn.removeAllViews();
+        View icon = Icons.send(this, has ? C_GREEN : C_SEND_OFF);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(44 * 0.57f), dp(44 * 0.57f));
+        lp.gravity = Gravity.CENTER;
+        sendBtn.addView(icon, lp);
+    }
+
     void sendText() {
         if (net == null) return;
         String t = input.getText().toString().trim();
         if (TextUtils.isEmpty(t)) return;
         input.setText("");
+        updateSendState();
         net.sendText(t);
     }
 
