@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification icon: the white speech bubble with the sound bars punched out,
+     so the status bar tints it like every other system icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M45,31 H63 A19,19 0 0 1 82,50 A19,19 0 0 1 63,73 H52 L31,82 L36,73 H45 A19,19 0 0 1 26,50 A19,19 0 0 1 45,31 Z M35.4,47 h5.2 v10 h-5.2 Z M43.4,42 h5.2 v20 h-5.2 Z M51.4,38 h5.2 v28 h-5.2 Z M59.4,42 h5.2 v20 h-5.2 Z M67.4,47 h5.2 v10 h-5.2 Z" />
+</vector>
