@@ -11,6 +11,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -177,6 +178,7 @@ public class MainActivity extends Activity implements Net.Listener {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         current = this;
+        ui.postDelayed(new Runnable() { @Override public void run() { maybeAskFullScreen(); } }, 1800);
         try {
             init();
         } catch (Throwable e) {
@@ -1401,6 +1403,45 @@ public class MainActivity extends Activity implements Net.Listener {
         msgsScroll.post(() -> msgsScroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    /** Opens the system page where the lock-screen overlay permission lives. */
+    void openFullScreenSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Throwable t) {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)); }
+            catch (Throwable ignored) {}
+        }
+    }
+
+    boolean canUseFullScreen() {
+        if (Build.VERSION.SDK_INT < 34) return true;
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null && nm.canUseFullScreenIntent();
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    /** Once per install: tell the user how to let the circles open on the lock screen by themselves. */
+    void maybeAskFullScreen() {
+        if (canUseFullScreen()) return;
+        try {
+            android.content.SharedPreferences p = getSharedPreferences("qareeb", MODE_PRIVATE);
+            if (p.getBoolean("asked_fsi", false)) return;
+            p.edit().putBoolean("asked_fsi", true).commit();
+        } catch (Throwable ignored) {}
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("دايرتين شاشة القفل")
+                .setMessage("عشان المايك والجرس يظهروا لوحدهم على شاشة القفل، فعّل «الإشعارات بملء الشاشة» لقريب من الإعدادات.")
+                .setPositiveButton("افتح الإعدادات", (d, w) -> openFullScreenSettings())
+                .setNegativeButton("بعدين", null)
+                .show();
+    }
+
     void showDiagnostics() {
         if (net == null) return;
         long now = System.currentTimeMillis();
@@ -1422,6 +1463,7 @@ public class MainActivity extends Activity implements Net.Listener {
                 .setTitle("تشخيص الشبكة")
                 .setMessage(sb.toString())
                 .setPositiveButton("تمام", null)
+                .setNeutralButton("إعدادات ملء الشاشة", (d, w) -> openFullScreenSettings())
                 .show();
     }
 
