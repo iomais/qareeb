@@ -25,15 +25,7 @@ public class LockActivity extends Activity {
 
     FrameLayout root;
     FrameLayout micCircle, ringCircle;
-    /** talking starts 500 ms after the touch, exactly like the mic inside the app */
-    static final long HOLD_MS = 500;
 
-    final Runnable startTalk = new Runnable() {
-        @Override public void run() {
-            MainActivity.setTalkingFromLock(LockActivity.this, true);
-            paint();
-        }
-    };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -71,15 +63,14 @@ public class LockActivity extends Activity {
             @Override public boolean onTouch(View v, android.view.MotionEvent e) {
                 if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
                     micCircle.setPressed(true);
-                    // nothing on touch: talking only opens after HOLD_MS, like the in-app mic
-                    micCircle.removeCallbacks(startTalk);
-                    micCircle.postDelayed(startTalk, HOLD_MS);
+                    // starts on touch, exactly like the bell
+                    MainActivity.setTalkingFromLock(LockActivity.this, true);
+                    paint();
                     return true;
                 }
                 if (e.getAction() == android.view.MotionEvent.ACTION_UP
                         || e.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
                     micCircle.setPressed(false);
-                    micCircle.removeCallbacks(startTalk);      // a short touch: no talk, no buzz
                     MainActivity.setTalkingFromLock(LockActivity.this, false);
                     paint();
                     return true;
@@ -116,7 +107,7 @@ public class LockActivity extends Activity {
         root.post(new Runnable() {
             @Override public void run() {
                 int h = root.getHeight();
-                rlp.topMargin = (int) (h * 0.75f) - dp(70);
+                rlp.topMargin = (int) (h * 0.68f) - dp(70);
                 row.setLayoutParams(rlp);
             }
         });
@@ -130,7 +121,6 @@ public class LockActivity extends Activity {
 
     @Override protected void onPause() {
         // leaving the overlay (or the screen going off) always releases the mic and the bell
-        if (micCircle != null) micCircle.removeCallbacks(startTalk);
         MainActivity.setTalkingFromLock(this, false);
         MainActivity.setRingingFromLock(this, false);
         super.onPause();
@@ -149,7 +139,7 @@ public class LockActivity extends Activity {
     }
 
     FrameLayout.LayoutParams iconLp() {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(58), dp(58));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(46), dp(46));
         lp.gravity = Gravity.CENTER;
         return lp;
     }
@@ -157,7 +147,7 @@ public class LockActivity extends Activity {
     FrameLayout circle(View icon, boolean filled) {
         FrameLayout f = new FrameLayout(this);
         f.setBackground(round(C_LIGHT, C_LINE));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(58), dp(58));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(46), dp(46));
         lp.gravity = Gravity.CENTER;
         f.addView(icon, lp);
         return f;
