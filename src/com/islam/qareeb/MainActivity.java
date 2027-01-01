@@ -55,6 +55,8 @@ public class MainActivity extends Activity implements Net.Listener {
     View ringBtn;
     Vibrator holdVib;
     boolean ringPressed;
+    /** the bell is on because the lock-screen button was tapped, not because it is held */
+    boolean ringingOn;
     /** one short pulse every BUZZ_EVERY_MS while the bell is held */
     static final long BUZZ_MS = 80;
     static final long BUZZ_EVERY_MS = 600;
@@ -88,6 +90,74 @@ public class MainActivity extends Activity implements Net.Listener {
 
     /** The screen that is currently on, so the service can close it on exit. */
     static MainActivity current;
+
+    /** Called from the lock-screen circles: toggle talking, on the UI thread. */
+    static void toggleTalkFromLock(android.content.Context c) {
+        MainActivity a = current;
+        if (a == null) { openFromLock(c); return; }
+        a.ui.post(new Runnable() { @Override public void run() { a.toggleTalkFromNotification(); } });
+    }
+
+    /** Called from the lock-screen circles: toggle the ring, on the UI thread. */
+    static void toggleRingFromLock(android.content.Context c) {
+        MainActivity a = current;
+        if (a == null) { openFromLock(c); return; }
+        a.ui.post(new Runnable() { @Override public void run() { a.toggleRingFromNotification(); } });
+    }
+
+    /** Press-and-hold on the lock-screen circle: down starts talking, up or cancel stops it. */
+    static void setTalkingFromLock(android.content.Context c, boolean on) {
+        MainActivity a = current;
+        if (a == null) { if (on) openFromLock(c); return; }
+        a.ui.post(new Runnable() { @Override public void run() { a.setTalkingExternal(on); } });
+    }
+
+    void setTalkingExternal(boolean on) {
+        if (audio == null || audio.isOpenMic()) return;
+        if (audio.isTalking() == on) return;
+        audio.setTalking(on);
+        if (micBtn != null) micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        updateMicUi();
+        updateSpeaking();
+    }
+
+    /** Press-and-hold on the lock-screen bell: down rings the room, up or cancel stops it. */
+    static void setRingingFromLock(android.content.Context c, boolean on) {
+        MainActivity a = current;
+        if (a == null) { if (on) openFromLock(c); return; }
+        a.ui.post(new Runnable() {
+            @Override public void run() {
+                a.setRingingExternal(on);
+                // the same stepped buzz the in-app bell gives while it is held
+                if (on) a.startHoldBuzz();
+                else a.stopHoldBuzz();
+            }
+        });
+    }
+
+    void setRingingExternal(boolean on) {
+        if (net == null) return;
+        if (on) { if (!ringingOn) startRinging(); }
+        else { if (ringingOn) stopRinging(); }
+    }
+
+    static boolean isTalkingNow() {
+        MainActivity a = current;
+        return a != null && a.audio != null && a.audio.isTalking();
+    }
+
+    static boolean isRingingNow() {
+        MainActivity a = current;
+        return a != null && a.ringingOn;
+    }
+
+    static void openFromLock(android.content.Context c) {
+        try {
+            android.content.Intent i = new android.content.Intent(c, MainActivity.class);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+        } catch (Throwable ignored) {}
+    }
 
     static void closeIfOpen() {
         final MainActivity a = current;
@@ -559,11 +629,35 @@ public class MainActivity extends Activity implements Net.Listener {
         if (net == null) return;
         if (ringBtn != null) ringBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         net.sendRingStart();
+        ringingOn = true;
+        RoomService.setRinging(this, true);
     }
 
     void stopRinging() {
         if (net == null) return;
         net.sendRingStop();
+        ringingOn = false;
+        RoomService.setRinging(this, false);
+    }
+
+    /** The notification's «رنين» button: tap starts the ring everywhere, tap again stops it. */
+    void toggleRingFromNotification() {
+        if (ringingOn) stopRinging();
+        else startRinging();
+    }
+
+    /**
+     * The notification's «تحدث» button. Notification buttons cannot be held, so this
+     * is a tap to start and a tap to stop instead of the press-and-hold on the mic.
+     */
+    void toggleTalkFromNotification() {
+        if (audio == null) return;
+        if (audio.isOpenMic()) return;          // the open mic is already live
+        boolean on = audio.isTalking();
+        audio.setTalking(!on);
+        if (micBtn != null) micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        updateMicUi();
+        updateSpeaking();
     }
 
     /**
@@ -730,11 +824,13 @@ public class MainActivity extends Activity implements Net.Listener {
             }
             recTime.setTextColor(c);
             if (wave != null && wave.col != c) wave.reset(c);
+            RoomService.setTalking(this, true);
         } else if (recBox.getVisibility() == View.VISIBLE) {
             recTicking = false;
             recBox.setVisibility(View.GONE);
             input.setVisibility(View.VISIBLE);
             showSendTimer(false);
+            RoomService.setTalking(this, false);
         }
     }
 
@@ -862,6 +958,11 @@ public class MainActivity extends Activity implements Net.Listener {
             if (di != null && di.gateway != 0) gw = ipv4(di.gateway);
         } catch (Throwable ignored) {}
         net = new Net(id, myName, this, gw);
+        RoomService.bindActions(new Runnable() {
+            @Override public void run() { ui.post(new Runnable() { @Override public void run() { toggleTalkFromNotification(); } }); }
+        }, new Runnable() {
+            @Override public void run() { ui.post(new Runnable() { @Override public void run() { toggleRingFromNotification(); } }); }
+        });
         net.start();
         audio = new AudioEngine();
         audio.setLowLatency(fastAudio);
