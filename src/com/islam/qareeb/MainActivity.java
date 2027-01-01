@@ -61,6 +61,8 @@ public class MainActivity extends Activity implements Net.Listener {
     EditText input;
     LinearLayout recBox;
     TextView recTime;
+    /** the send arrow, kept as a field so the recording timer can fade in over it */
+    View sendArrow;
     Waveform wave;
     boolean recTicking;
     long recStartAt;
@@ -68,6 +70,12 @@ public class MainActivity extends Activity implements Net.Listener {
     static final long HOLD_MS = 500;
     /** sender id -> the bubble name view, so a renamed device updates everywhere at once */
     final java.util.HashMap<String, TextView> whoViews = new java.util.HashMap<>();
+    /** message id -> the strip under that bubble that shows its reactions */
+    final java.util.HashMap<String, LinearLayout> msgStrips = new java.util.HashMap<>();
+    /** message id -> (sender id -> emoji): one reaction per person per message */
+    final java.util.HashMap<String, java.util.LinkedHashMap<String, String>> reacts = new java.util.HashMap<>();
+    /** the six quick reactions offered on a long press */
+    static final String[] EMOJIS = {"\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDC4D", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F"};
     boolean micPressed = false;
     Net net;
     AudioEngine audio;
@@ -465,24 +473,40 @@ public class MainActivity extends Activity implements Net.Listener {
         recBox.setGravity(Gravity.CENTER_VERTICAL);
         recBox.setVisibility(View.GONE);
         recBox.setPadding(dp(8), 0, dp(8), 0);
-        recTime = new TextView(this);
-        recTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        recTime.setTypeface(bold);
-        recTime.setTextColor(C_GREEN);
-        recTime.setText("00:00");
-        recBox.addView(recTime, new LinearLayout.LayoutParams(-2, -2));
         wave = new Waveform(this);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, dp(26), 1f);
-        wlp.setMarginStart(dp(8));
+        wlp.setMarginStart(dp(2));
         recBox.addView(wave, wlp);
         bar.addView(recBox, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        FrameLayout send = lightCircle(Icons.send(this, C_GREEN), 44);
+        // the send circle has two faces: the arrow, and the recording timer that fades in
+        // over it while the talk button is held
+        sendBtn = new FrameLayout(this);
+        sendBtn.setBackground(roundStroke(C_LIGHT, 22, 0xFFC9ECDF, 1.2f));
+        sendArrow = Icons.send(this, C_SEND_OFF);
+        FrameLayout.LayoutParams salp = new FrameLayout.LayoutParams(dp(44 * 0.57f), dp(44 * 0.57f));
+        salp.gravity = Gravity.CENTER;
+        sendBtn.addView(sendArrow, salp);
+
+        recTime = new TextView(this);
+        recTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        recTime.setTypeface(bold);
+        recTime.setTextColor(C_GREEN);
+        recTime.setText("00:00");
+        recTime.setGravity(Gravity.CENTER);
+        recTime.setAlpha(0f);
+        recTime.setScaleX(0.72f);
+        recTime.setScaleY(0.72f);
+        recTime.setVisibility(View.INVISIBLE);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-2, -2);
+        tlp.gravity = Gravity.CENTER;
+        sendBtn.addView(recTime, tlp);
+
         LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(dp(44), dp(44));
-        slp2.leftMargin = dp(6);
-        bar.addView(send, slp2);
-        send.setOnClickListener(v -> sendText());
-        sendBtn = send;
+        // same gap from the bar's left edge as the rightmost button has from its right edge
+        slp2.leftMargin = 0;
+        bar.addView(sendBtn, slp2);
+        sendBtn.setOnClickListener(v -> sendText());
         updateSendState();
 
         barWrap.addView(bar, new LinearLayout.LayoutParams(-1, dp(56)));
@@ -494,14 +518,40 @@ public class MainActivity extends Activity implements Net.Listener {
 
     /** The send arrow is grey and disabled until there is text to send, then green again. */
     void updateSendState() {
-        if (sendBtn == null || input == null) return;
+        if (sendBtn == null || input == null || sendArrow == null) return;
         boolean has = input.getText().toString().trim().length() > 0;
         sendBtn.setEnabled(has);
-        sendBtn.removeAllViews();
-        View icon = Icons.send(this, has ? C_GREEN : C_SEND_OFF);
+        sendBtn.removeView(sendArrow);
+        sendArrow = Icons.send(this, has ? C_GREEN : C_SEND_OFF);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(44 * 0.57f), dp(44 * 0.57f));
         lp.gravity = Gravity.CENTER;
-        sendBtn.addView(icon, lp);
+        sendBtn.addView(sendArrow, 0, lp);
+        // while the timer is showing the arrow stays hidden underneath it
+        boolean recording = recBox != null && recBox.getVisibility() == View.VISIBLE;
+        sendArrow.setAlpha(recording ? 0f : 1f);
+        sendArrow.setScaleX(recording ? 0.6f : 1f);
+        sendArrow.setScaleY(recording ? 0.6f : 1f);
+        if (recTime != null) recTime.bringToFront();
+    }
+
+    /** The timer takes the send circle's face while recording: fade + a light scale, both ways. */
+    void showSendTimer(boolean on) {
+        if (sendBtn == null || recTime == null || sendArrow == null) return;
+        if (on) {
+            recTime.setText("00:00");
+            recTime.setVisibility(View.VISIBLE);
+            recTime.bringToFront();
+            recTime.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(170).start();
+            sendArrow.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(130).start();
+        } else {
+            recTime.animate().alpha(0f).scaleX(0.72f).scaleY(0.72f).setDuration(130)
+                .withEndAction(new Runnable() {
+                    @Override public void run() {
+                        if (recTime != null && recTime.getAlpha() < 0.05f) recTime.setVisibility(View.INVISIBLE);
+                    }
+                }).start();
+            sendArrow.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(170).start();
+        }
     }
 
     /** Hold the bell: other devices ring while it is held, and stop the moment it is released. */
@@ -666,7 +716,6 @@ public class MainActivity extends Activity implements Net.Listener {
             int c = C_GREEN;
             if (recBox.getVisibility() != View.VISIBLE) {
                 recStartAt = System.currentTimeMillis();
-                recTime.setText("00:00");
                 if (input.hasFocus()) {
                     try {
                         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -677,6 +726,7 @@ public class MainActivity extends Activity implements Net.Listener {
                 input.setVisibility(View.GONE);
                 recTicking = true;
                 ui.post(recTick);
+                showSendTimer(true);
             }
             recTime.setTextColor(c);
             if (wave != null && wave.col != c) wave.reset(c);
@@ -684,6 +734,7 @@ public class MainActivity extends Activity implements Net.Listener {
             recTicking = false;
             recBox.setVisibility(View.GONE);
             input.setVisibility(View.VISIBLE);
+            showSendTimer(false);
         }
     }
 
@@ -856,8 +907,12 @@ public class MainActivity extends Activity implements Net.Listener {
     }
 
     // ---------- net callbacks ----------
-    @Override public void onMessage(String senderId, String senderName, String text, boolean mine) {
-        ui.post(() -> addMessage(senderId, senderName, text, mine));
+    @Override public void onMessage(String senderId, String senderName, String mid, String text, boolean mine) {
+        ui.post(() -> addMessage(senderId, senderName, mid, text, mine));
+    }
+
+    @Override public void onReaction(String senderId, String mid, String emoji) {
+        ui.post(() -> applyReaction(senderId, mid, emoji));
     }
 
     @Override public void onPeers() {
@@ -1094,7 +1149,7 @@ public class MainActivity extends Activity implements Net.Listener {
         scrollDown();
     }
 
-    void addMessage(String senderId, String senderName, String text, boolean mine) {
+    void addMessage(String senderId, String senderName, String mid, String text, boolean mine) {
         long now = System.currentTimeMillis();
         String groupKey = mine ? "me" : senderId;
         boolean grouped = groupKey.equals(lastGroup) && (now - lastMsgAt) < 120000;
@@ -1126,11 +1181,103 @@ public class MainActivity extends Activity implements Net.Listener {
         t.setGravity(Gravity.LEFT);
         bubble.addView(t);
 
+        bubble.setLongClickable(true);
+        bubble.setOnLongClickListener(v -> {
+            showReactionPicker(v, mid);
+            return true;
+        });
+
+        LinearLayout wrap = col();
+        wrap.setGravity(mine ? Gravity.START : Gravity.END);
+        wrap.addView(bubble);
+        LinearLayout strip = row();
+        strip.setVisibility(View.GONE);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-2, -2);
+        stlp.topMargin = dp(3);
+        wrap.addView(strip, stlp);
+        msgStrips.put(mid, strip);
+        if (msgStrips.size() > 400) msgStrips.clear();
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.gravity = mine ? Gravity.START : Gravity.END;
         lp.topMargin = grouped ? dp(2) : dp(7);
-        msgsBox.addView(bubble, lp);
+        msgsBox.addView(wrap, lp);
         scrollDown();
+    }
+
+    /** Long press a bubble: the six quick reactions float above it. */
+    void showReactionPicker(View anchor, String mid) {
+        LinearLayout row = row();
+        row.setBackground(roundStroke(C_WHITE, 22, 0xFFE2EFE9, 1.2f));
+        row.setPadding(dp(5), dp(4), dp(5), dp(4));
+        final android.widget.PopupWindow pw = new android.widget.PopupWindow(row, -2, -2, true);
+        pw.setOutsideTouchable(true);
+        pw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+        pw.setElevation(dp(9));
+        for (String e : EMOJIS) {
+            TextView b = new TextView(this);
+            b.setText(e);
+            b.setTextSize(19);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(dp(7), dp(2), dp(7), dp(2));
+            b.setOnClickListener(v -> {
+                pw.dismiss();
+                if (net != null) net.sendReaction(mid, e);
+                applyReaction(net == null ? "" : net.id(), mid, e);
+            });
+            row.addView(b);
+        }
+        row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int w = row.getMeasuredWidth(), h = row.getMeasuredHeight();
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int x = loc[0] + (anchor.getWidth() - w) / 2;
+        int y = loc[1] - h - dp(8);
+        pw.showAtLocation(anchor, Gravity.NO_GRAVITY,
+                Math.max(dp(8), Math.min(x, getResources().getDisplayMetrics().widthPixels - w - dp(8))),
+                Math.max(dp(8), y));
+        if (anchor.getParent() != null) anchor.getParent().requestDisallowInterceptTouchEvent(false);
+    }
+
+    /** One reaction per person per message: the same emoji again takes it back. */
+    void applyReaction(String userId, String mid, String emoji) {
+        java.util.LinkedHashMap<String, String> m = reacts.get(mid);
+        if (m == null) {
+            m = new java.util.LinkedHashMap<>();
+            reacts.put(mid, m);
+        }
+        String cur = m.get(userId);
+        if (emoji.equals(cur)) m.remove(userId);
+        else m.put(userId, emoji);
+        renderReactions(mid);
+    }
+
+    /** Draws the little pills under the bubble: the emoji, and a count when more than one person picked it. */
+    void renderReactions(String mid) {
+        LinearLayout strip = msgStrips.get(mid);
+        if (strip == null) return;
+        java.util.LinkedHashMap<String, String> m = reacts.get(mid);
+        strip.removeAllViews();
+        if (m == null || m.isEmpty()) {
+            strip.setVisibility(View.GONE);
+            return;
+        }
+        java.util.LinkedHashMap<String, Integer> count = new java.util.LinkedHashMap<>();
+        for (String e : m.values()) {
+            Integer c = count.get(e);
+            count.put(e, c == null ? 1 : c + 1);
+        }
+        for (java.util.Map.Entry<String, Integer> en : count.entrySet()) {
+            TextView pill = tv(en.getValue() > 1 ? en.getKey() + " " + en.getValue() : en.getKey(),
+                    11.5f, C_TEXT, false);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(7), dp(2), dp(7), dp(2));
+            pill.setBackground(roundStroke(C_LIGHT, 11, 0xFFC9ECDF, 1f));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+            p.setMarginEnd(dp(4));
+            strip.addView(pill, p);
+        }
+        strip.setVisibility(View.VISIBLE);
     }
 
     void scrollDown() {

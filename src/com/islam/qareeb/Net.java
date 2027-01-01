@@ -31,7 +31,8 @@ public class Net {
     static final char SEP = '\u0001';
 
     public interface Listener {
-        void onMessage(String senderId, String senderName, String text, boolean mine);
+        void onMessage(String senderId, String senderName, String mid, String text, boolean mine);
+        void onReaction(String senderId, String mid, String emoji);
         void onPeers();
         void onAudio(String senderId, byte[] pcm, int len);
     }
@@ -135,7 +136,7 @@ public class Net {
         });
     }
 
-    public void sendText(final String text) {
+    public String sendText(final String text) {
         final String mid = myId + "-" + (++seq);
         final byte[] data = ("M" + SEP + "0" + SEP + myId + SEP + mid + SEP + myName + SEP + text)
                 .getBytes(StandardCharsets.UTF_8);
@@ -145,7 +146,19 @@ public class Net {
             sendAll(sock, PORT, data);
         });
         Listener l = listener;
-        if (l != null) l.onMessage(myId, myName, text, true);
+        if (l != null) l.onMessage(myId, myName, mid, text, true);
+        return mid;
+    }
+
+    /** A reaction travels the same way as a message: the whole room, twice for reliability. */
+    public void sendReaction(final String mid, final String emoji) {
+        final byte[] data = ("E" + SEP + "0" + SEP + myId + SEP + mid + SEP + emoji)
+                .getBytes(StandardCharsets.UTF_8);
+        sender.execute(() -> {
+            sendAll(sock, PORT, data);
+            try { Thread.sleep(140); } catch (InterruptedException ignored) {}
+            sendAll(sock, PORT, data);
+        });
     }
 
     public void sendAudio(byte[] pcm, int len) {
@@ -239,6 +252,21 @@ public class Net {
                     }
                     if (stop) Ring.stop();
                     else Ring.start(QareebApp.ctx);
+                } else if (f.length >= 5 && "E".equals(f[0])) {
+                    String hop = f[1];
+                    String id = f[2];
+                    if (id.equals(myId)) continue;
+                    String mid = f[3];
+                    String emoji = f[4];
+                    Peer peer = peers.get(id);
+                    if (peer != null) peer.lastSeen = System.currentTimeMillis();
+                    Listener l = listener;
+                    if (l != null) l.onReaction(id, mid, emoji);
+                    if ("0".equals(hop)) {
+                        final byte[] relay = ("E" + SEP + "1" + SEP + id + SEP + mid + SEP + emoji)
+                                .getBytes(StandardCharsets.UTF_8);
+                        sender.execute(() -> sendAll(sock, PORT, relay));
+                    }
                 } else if (f.length >= 6 && "M".equals(f[0])) {
                     String hop = f[1];
                     String id = f[2];
@@ -251,7 +279,7 @@ public class Net {
                     Peer peer = peers.get(id);
                     if (peer != null) { peer.lastMsg = System.currentTimeMillis(); peer.lastSeen = peer.lastMsg; }
                     Listener l = listener;
-                    if (l != null) l.onMessage(id, f[4], f[5], false);
+                    if (l != null) l.onMessage(id, f[4], mid, f[5], false);
                     if ("0".equals(hop)) relayText(p.getData(), p.getLength(), p.getAddress(), id, mid, f[4], f[5]);
                 }
             } catch (Exception e) {
