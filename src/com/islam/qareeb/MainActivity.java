@@ -1227,6 +1227,22 @@ public class MainActivity extends Activity implements Net.Listener {
             });
             row.addView(b);
         }
+        // the + opens the full picker, in the same sheet
+        TextView more = new TextView(this);
+        more.setText("+");
+        more.setTextSize(17);
+        more.setTypeface(bold);
+        more.setTextColor(C_GREEN);
+        more.setGravity(Gravity.CENTER);
+        more.setPadding(dp(9), dp(1), dp(9), dp(1));
+        more.setOnClickListener(v -> {
+            pw.dismiss();
+            EmojiPicker.show(MainActivity.this, e -> {
+                if (net != null) net.sendReaction(mid, e);
+                applyReaction(net == null ? "" : net.id(), mid, e);
+            });
+        });
+        row.addView(more);
         row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int w = row.getMeasuredWidth(), h = row.getMeasuredHeight();
         int[] loc = new int[2];
