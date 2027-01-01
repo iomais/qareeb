@@ -385,7 +385,6 @@ public class MainActivity extends Activity implements Net.Listener {
                     micPressed = false;
                     ui.removeCallbacks(startTalk);
                     long held = System.currentTimeMillis() - downAt;
-                    boolean wasTalking = audio.isTalking();
                     if (e.getAction() == MotionEvent.ACTION_UP && held < HOLD_MS) {
                         // a quick tap: short buzz and flip the mic mode (no recording)
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -395,8 +394,9 @@ public class MainActivity extends Activity implements Net.Listener {
                     } else {
                         audio.setTalking(false);
                     }
-                    if (wasTalking) updateMicUi();
-                    else updateRecordingUi();
+                    // always redraw the mic icon: a quick tap changes the mode, and that
+                    // change is only visible through the icon (green head <-> red bars)
+                    updateMicUi();
                     updateSpeaking();
                     return true;
                 }
