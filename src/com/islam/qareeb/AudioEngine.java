@@ -41,6 +41,83 @@ public class AudioEngine {
     private AcousticEchoCanceler aec;
     private NoiseSuppressor ns;
     private final Map<String, Track> tracks = new ConcurrentHashMap<>();
+    /** fast mode: minimum buffers + low-latency performance mode + a shorter receive queue */
+    private volatile boolean lowLatency = false;
+
+    /** Capture side: minimum buffer and low-latency mode when fast mode is on. */
+    private AudioRecord buildRecord() {
+        int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int bufSize = Math.max(min, FRAME * 2 * (lowLatency ? 2 : 6));
+        AudioRecord r = null;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                r = new AudioRecord.Builder()
+                        .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(SR)
+                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                .build())
+                        .setBufferSizeInBytes(bufSize)
+                        .build();
+            } catch (Throwable e) {
+                r = null;
+            }
+        }
+        if (r == null) {
+            try {
+                r = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, SR,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+        if (r.getState() != AudioRecord.STATE_INITIALIZED) {
+            try { r.release(); } catch (Throwable ignored) {}
+            return null;
+        }
+        return r;
+    }
+
+    /** Switches latency mode live: swaps the capture buffer and drops the current playback tracks. */
+    public void setLowLatency(boolean on) {
+        if (lowLatency == on) return;
+        lowLatency = on;
+        if (!running) return;
+        try {
+            AudioRecord old = rec;
+            AudioRecord fresh = buildRecord();
+            if (fresh != null) {
+                rec = fresh;
+                try { fresh.startRecording(); } catch (Throwable ignored) {}
+                attachEffects(fresh);
+                if (old != null) {
+                    try { old.stop(); } catch (Throwable ignored) {}
+                    try { old.release(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        for (Track t : tracks.values()) t.close();
+        tracks.clear();
+    }
+
+    public boolean isLowLatency() { return lowLatency; }
+
+    /** Echo canceller / noise suppressor for a record instance. */
+    private void attachEffects(AudioRecord r) {
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} }
+                aec = AcousticEchoCanceler.create(r.getAudioSessionId());
+                if (aec != null) aec.setEnabled(true);
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} }
+                ns = NoiseSuppressor.create(r.getAudioSessionId());
+                if (ns != null) ns.setEnabled(true);
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public void start(Context ctx, Sink sink) {
         this.sink = sink;
@@ -56,26 +133,9 @@ public class AudioEngine {
             } catch (Throwable ignored) {}
             route();
         }
-        int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        int bufSize = Math.max(min, FRAME * 2 * 6);
-        try {
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, SR,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
-        } catch (Exception e) {
-            rec = null;
-            return;
-        }
-        if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec = null; return; }
-        try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                aec = AcousticEchoCanceler.create(rec.getAudioSessionId());
-                if (aec != null) aec.setEnabled(true);
-            }
-            if (NoiseSuppressor.isAvailable()) {
-                ns = NoiseSuppressor.create(rec.getAudioSessionId());
-                if (ns != null) ns.setEnabled(true);
-            }
-        } catch (Exception ignored) {}
+        rec = buildRecord();
+        if (rec == null) return;
+        attachEffects(rec);
         running = true;
         rec.startRecording();
         capThread = new Thread(this::captureLoop, "q-cap");
@@ -171,11 +231,19 @@ public class AudioEngine {
     private void captureLoop() {
         short[] buf = new short[FRAME];
         while (running) {
+            AudioRecord r = rec;
+            if (r == null) {
+                try { Thread.sleep(20); } catch (InterruptedException e) { return; }
+                continue;
+            }
             int n;
             try {
-                n = rec.read(buf, 0, FRAME);
+                n = r.read(buf, 0, FRAME);
             } catch (Exception e) {
-                return;
+                if (!running) return;
+                // the record was swapped for the other latency mode: retry on the new one
+                try { Thread.sleep(20); } catch (InterruptedException ie) { return; }
+                continue;
             }
             if (n <= 0) continue;
             if (muted || !(openMic || talking)) { level = 0f; continue; }
@@ -212,11 +280,11 @@ public class AudioEngine {
         t.push(pcm, len);
     }
 
-    private static class Track {
+    private class Track {
         AudioTrack at;
         Thread th;
         volatile boolean alive = true;
-        final ArrayBlockingQueue<byte[]> q = new ArrayBlockingQueue<>(8);
+        final ArrayBlockingQueue<byte[]> q = new ArrayBlockingQueue<>(lowLatency ? 4 : 8);
 
         boolean open() {
             try {
@@ -229,12 +297,19 @@ public class AudioEngine {
                         .setSampleRate(SR)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build();
-                at = new AudioTrack.Builder()
+                int minOut = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                int bufOut = Math.max(minOut, FRAME * 2 * (lowLatency ? 2 : 6));
+                AudioTrack.Builder b = new AudioTrack.Builder()
                         .setAudioAttributes(attrs)
                         .setAudioFormat(fmt)
-                        .setBufferSizeInBytes(FRAME * 2 * 6)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build();
+                        .setBufferSizeInBytes(bufOut)
+                        .setTransferMode(AudioTrack.MODE_STREAM);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    b.setPerformanceMode(lowLatency
+                            ? AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                            : AudioTrack.PERFORMANCE_MODE_NONE);
+                }
+                at = b.build();
                 at.play();
             } catch (Exception e) {
                 at = null;

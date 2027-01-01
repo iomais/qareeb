@@ -61,6 +61,9 @@ public class MainActivity extends Activity implements Net.Listener {
     Net net;
     AudioEngine audio;
     WifiManager.MulticastLock mcLock;
+    WifiManager.WifiLock fastWifiLock;
+    TextView fastBtn;
+    boolean fastAudio = true;
     final Handler ui = new Handler(Looper.getMainLooper());
     Typeface regular, bold;
 
@@ -130,6 +133,11 @@ public class MainActivity extends Activity implements Net.Listener {
         container.addView(startScreen, new LinearLayout.LayoutParams(-1, -1));
         container.addView(roomScreen, new LinearLayout.LayoutParams(-1, -1));
         setContentView(container);
+        try {
+            fastAudio = getSharedPreferences(RoomService.PREFS, MODE_PRIVATE)
+                    .getBoolean("fast_audio", true);
+        } catch (Throwable ignored) {}
+        updateFastBtn();
         showLastCrash();
 
         if (RoomService.net != null) {
@@ -317,6 +325,14 @@ public class MainActivity extends Activity implements Net.Listener {
         View spacer = new View(this);
         top.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
 
+        fastBtn = tv("سريع", 11.5f, C_GREEN, true);
+        fastBtn.setGravity(Gravity.CENTER);
+        fastBtn.setPadding(dp(11), dp(6), dp(11), dp(6));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-2, -2);
+        flp.setMarginEnd(dp(8));
+        top.addView(fastBtn, flp);
+        fastBtn.setOnClickListener(v -> toggleFastAudio());
+
         FrameLayout exitBtn = circle(C_WHITE, Icons.power(this, 0xFFB33A2B), 36);
         exitBtn.setBackground(roundStroke(0xFFFDEDEA, 18, 0xFFF3D3CC, 1));
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(dp(36), dp(36));
@@ -464,6 +480,52 @@ public class MainActivity extends Activity implements Net.Listener {
         net.sendText(t);
     }
 
+    /** Fast audio: minimum buffers, low-latency output and a high-performance Wi-Fi lock. */
+    void toggleFastAudio() {
+        fastAudio = !fastAudio;
+        try {
+            getSharedPreferences(RoomService.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean("fast_audio", fastAudio).apply();
+        } catch (Throwable ignored) {}
+        if (audio != null) audio.setLowLatency(fastAudio);
+        applyFastWifi();
+        updateFastBtn();
+    }
+
+    void applyFastWifi() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            if (fastAudio) {
+                if (fastWifiLock == null) {
+                    int mode = android.os.Build.VERSION.SDK_INT >= 29
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    fastWifiLock = wm.createWifiLock(mode, "qareeb-fast");
+                    fastWifiLock.setReferenceCounted(false);
+                }
+                if (!fastWifiLock.isHeld()) fastWifiLock.acquire();
+            } else if (fastWifiLock != null && fastWifiLock.isHeld()) {
+                fastWifiLock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    void releaseFastWifi() {
+        try {
+            if (fastWifiLock != null && fastWifiLock.isHeld()) fastWifiLock.release();
+        } catch (Throwable ignored) {}
+    }
+
+    void updateFastBtn() {
+        if (fastBtn == null) return;
+        fastBtn.setText(fastAudio ? "سريع" : "عادي");
+        fastBtn.setTextColor(fastAudio ? C_GREEN : C_MUTED);
+        fastBtn.setBackground(fastAudio
+                ? roundStroke(C_LIGHT, 12, 0xFFC9ECDF, 1)
+                : roundStroke(0xFFF2F5F4, 12, 0xFFE4ECE9, 1));
+    }
+
     void applyAudioState() {
         if (audio != null) {
             audio.setSpeaker(audioState == 1);
@@ -603,6 +665,7 @@ public class MainActivity extends Activity implements Net.Listener {
     }
 
     void exitApp() {
+        releaseFastWifi();
         try { RoomService.exitEverything(getApplicationContext()); } catch (Throwable ignored) {}
         try {
             startService(new Intent(this, RoomService.class).setAction(RoomService.ACTION_STOP));
@@ -666,7 +729,9 @@ public class MainActivity extends Activity implements Net.Listener {
         net = new Net(id, myName, this, gw);
         net.start();
         audio = new AudioEngine();
+        audio.setLowLatency(fastAudio);
         audio.start(this, (pcm, len) -> { if (net != null) net.sendAudio(pcm, len); });
+        applyFastWifi();
         RoomService.net = net;
         RoomService.audio = audio;
         RoomService.myName = myName;
@@ -998,6 +1063,7 @@ public class MainActivity extends Activity implements Net.Listener {
     @Override protected void onDestroy() {
         super.onDestroy();
         if (current == this) current = null;
+        releaseFastWifi();
         if (RoomService.instance == null) {
             try { if (net != null) net.stop(); } catch (Throwable ignored) {}
             try { if (audio != null) audio.stop(); } catch (Throwable ignored) {}
