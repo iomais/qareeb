@@ -110,7 +110,12 @@ public class MainActivity extends Activity implements Net.Listener {
     static void setTalkingFromLock(android.content.Context c, boolean on) {
         MainActivity a = current;
         if (a == null) { if (on) openFromLock(c); return; }
-        a.ui.post(new Runnable() { @Override public void run() { a.setTalkingExternal(on); } });
+        a.ui.post(new Runnable() {
+            @Override public void run() {
+                // one buzz at the touch only (setTalkingExternal fires it); no stepped pulses
+                a.setTalkingExternal(on);
+            }
+        });
     }
 
     void setTalkingExternal(boolean on) {
