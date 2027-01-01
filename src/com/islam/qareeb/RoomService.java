@@ -21,7 +21,9 @@ public class RoomService extends Service {
     static final String ACTION_TALK = "com.islam.qareeb.TALK";
     static final String ACTION_RING = "com.islam.qareeb.RING";
     static final String ACTION_FINISH = "com.islam.qareeb.FINISH";
-    static final String CH = "qareeb_room";
+    static final String CH = "qareeb_room_v2";      // a fresh id: importance cannot be raised on an existing channel
+    static final String CH_OLD = "qareeb_room";
+    static final int LOCK_NOTIF_ID = 42;
     static final String PREFS = "qareeb";
     static final String KEY_EXITED = "exited";
 
@@ -118,10 +120,38 @@ public class RoomService extends Service {
         } catch (Throwable ignored) {}
     }
 
+    private int lockSeq = 0;
+    private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) showLockOverlay();
+        }
+    };
+
+    /**
+     * Posting a notification while the screen is off is what makes the system launch the
+     * full-screen intent, so the two circles appear on the lock screen without a tap.
+     */
+    void showLockOverlay() {
+        if (exited(this)) return;
+        try {
+            final int id = LOCK_NOTIF_ID + (++lockSeq % 5);
+            final NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            nm.notify(id, buildNotification());
+            // the activity has launched by now: drop the extra notification so the shade stays clean
+            new Handler(getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() { try { nm.cancel(id); } catch (Throwable ignored) {} }
+            }, 2500);
+        } catch (Throwable ignored) {}
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
         createChannel();
+        try {
+            registerReceiver(screenOff, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
+        } catch (Throwable ignored) {}
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -177,9 +207,15 @@ public class RoomService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            NotificationChannel ch = new NotificationChannel(CH, "الغرفة", NotificationManager.IMPORTANCE_LOW);
+            // HIGH is what lets the system launch the full-screen intent (the two circles);
+            // sound and vibration are switched off so the constant state updates stay silent
+            NotificationChannel ch = new NotificationChannel(CH, "الغرفة", NotificationManager.IMPORTANCE_HIGH);
             ch.setShowBadge(false);
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(ch);
+            try { nm.deleteNotificationChannel(CH_OLD); } catch (Throwable ignored) {}
         }
     }
 
@@ -205,6 +241,7 @@ public class RoomService extends Service {
     }
 
     @Override public void onDestroy() {
+        try { unregisterReceiver(screenOff); } catch (Throwable ignored) {}
         try { if (net != null) net.stop(); } catch (Exception ignored) {}
         try { if (audio != null) audio.stop(); } catch (Exception ignored) {}
         net = null;
