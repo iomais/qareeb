@@ -11,7 +11,6 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -56,8 +55,6 @@ public class MainActivity extends Activity implements Net.Listener {
     View ringBtn;
     Vibrator holdVib;
     boolean ringPressed;
-    /** the bell is on because the lock-screen button was tapped, not because it is held */
-    boolean ringingOn;
     /** one short pulse every BUZZ_EVERY_MS while the bell is held */
     static final long BUZZ_MS = 80;
     static final long BUZZ_EVERY_MS = 600;
@@ -92,79 +89,6 @@ public class MainActivity extends Activity implements Net.Listener {
     /** The screen that is currently on, so the service can close it on exit. */
     static MainActivity current;
 
-    /** Called from the lock-screen circles: toggle talking, on the UI thread. */
-    static void toggleTalkFromLock(android.content.Context c) {
-        MainActivity a = current;
-        if (a == null) { openFromLock(c); return; }
-        a.ui.post(new Runnable() { @Override public void run() { a.toggleTalkFromNotification(); } });
-    }
-
-    /** Called from the lock-screen circles: toggle the ring, on the UI thread. */
-    static void toggleRingFromLock(android.content.Context c) {
-        MainActivity a = current;
-        if (a == null) { openFromLock(c); return; }
-        a.ui.post(new Runnable() { @Override public void run() { a.toggleRingFromNotification(); } });
-    }
-
-    /** Press-and-hold on the lock-screen circle: down starts talking, up or cancel stops it. */
-    static void setTalkingFromLock(android.content.Context c, boolean on) {
-        MainActivity a = current;
-        if (a == null) { if (on) openFromLock(c); return; }
-        a.ui.post(new Runnable() {
-            @Override public void run() {
-                // one buzz at the touch only (setTalkingExternal fires it); no stepped pulses
-                a.setTalkingExternal(on);
-            }
-        });
-    }
-
-    void setTalkingExternal(boolean on) {
-        if (audio == null || audio.isOpenMic()) return;
-        if (audio.isTalking() == on) return;
-        audio.setTalking(on);
-        if (micBtn != null) micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        updateMicUi();
-        updateSpeaking();
-    }
-
-    /** Press-and-hold on the lock-screen bell: down rings the room, up or cancel stops it. */
-    static void setRingingFromLock(android.content.Context c, boolean on) {
-        MainActivity a = current;
-        if (a == null) { if (on) openFromLock(c); return; }
-        a.ui.post(new Runnable() {
-            @Override public void run() {
-                a.setRingingExternal(on);
-                // the same stepped buzz the in-app bell gives while it is held
-                if (on) a.startHoldBuzz();
-                else a.stopHoldBuzz();
-            }
-        });
-    }
-
-    void setRingingExternal(boolean on) {
-        if (net == null) return;
-        if (on) { if (!ringingOn) startRinging(); }
-        else { if (ringingOn) stopRinging(); }
-    }
-
-    static boolean isTalkingNow() {
-        MainActivity a = current;
-        return a != null && a.audio != null && a.audio.isTalking();
-    }
-
-    static boolean isRingingNow() {
-        MainActivity a = current;
-        return a != null && a.ringingOn;
-    }
-
-    static void openFromLock(android.content.Context c) {
-        try {
-            android.content.Intent i = new android.content.Intent(c, MainActivity.class);
-            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            c.startActivity(i);
-        } catch (Throwable ignored) {}
-    }
-
     static void closeIfOpen() {
         final MainActivity a = current;
         if (a == null) return;
@@ -183,7 +107,6 @@ public class MainActivity extends Activity implements Net.Listener {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         current = this;
-        ui.postDelayed(new Runnable() { @Override public void run() { maybeAskFullScreen(); } }, 1800);
         try {
             init();
         } catch (Throwable e) {
@@ -636,35 +559,11 @@ public class MainActivity extends Activity implements Net.Listener {
         if (net == null) return;
         if (ringBtn != null) ringBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         net.sendRingStart();
-        ringingOn = true;
-        RoomService.setRinging(this, true);
     }
 
     void stopRinging() {
         if (net == null) return;
         net.sendRingStop();
-        ringingOn = false;
-        RoomService.setRinging(this, false);
-    }
-
-    /** The notification's «رنين» button: tap starts the ring everywhere, tap again stops it. */
-    void toggleRingFromNotification() {
-        if (ringingOn) stopRinging();
-        else startRinging();
-    }
-
-    /**
-     * The notification's «تحدث» button. Notification buttons cannot be held, so this
-     * is a tap to start and a tap to stop instead of the press-and-hold on the mic.
-     */
-    void toggleTalkFromNotification() {
-        if (audio == null) return;
-        if (audio.isOpenMic()) return;          // the open mic is already live
-        boolean on = audio.isTalking();
-        audio.setTalking(!on);
-        if (micBtn != null) micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        updateMicUi();
-        updateSpeaking();
     }
 
     /**
@@ -831,13 +730,11 @@ public class MainActivity extends Activity implements Net.Listener {
             }
             recTime.setTextColor(c);
             if (wave != null && wave.col != c) wave.reset(c);
-            RoomService.setTalking(this, true);
         } else if (recBox.getVisibility() == View.VISIBLE) {
             recTicking = false;
             recBox.setVisibility(View.GONE);
             input.setVisibility(View.VISIBLE);
             showSendTimer(false);
-            RoomService.setTalking(this, false);
         }
     }
 
@@ -965,11 +862,6 @@ public class MainActivity extends Activity implements Net.Listener {
             if (di != null && di.gateway != 0) gw = ipv4(di.gateway);
         } catch (Throwable ignored) {}
         net = new Net(id, myName, this, gw);
-        RoomService.bindActions(new Runnable() {
-            @Override public void run() { ui.post(new Runnable() { @Override public void run() { toggleTalkFromNotification(); } }); }
-        }, new Runnable() {
-            @Override public void run() { ui.post(new Runnable() { @Override public void run() { toggleRingFromNotification(); } }); }
-        });
         net.start();
         audio = new AudioEngine();
         audio.setLowLatency(fastAudio);
@@ -1408,45 +1300,6 @@ public class MainActivity extends Activity implements Net.Listener {
         msgsScroll.post(() -> msgsScroll.fullScroll(View.FOCUS_DOWN));
     }
 
-    /** Opens the system page where the lock-screen overlay permission lives. */
-    void openFullScreenSettings() {
-        try {
-            Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
-            i.setData(android.net.Uri.parse("package:" + getPackageName()));
-            startActivity(i);
-        } catch (Throwable t) {
-            try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)); }
-            catch (Throwable ignored) {}
-        }
-    }
-
-    boolean canUseFullScreen() {
-        if (Build.VERSION.SDK_INT < 34) return true;
-        try {
-            android.app.NotificationManager nm = (android.app.NotificationManager)
-                    getSystemService(Context.NOTIFICATION_SERVICE);
-            return nm != null && nm.canUseFullScreenIntent();
-        } catch (Throwable e) {
-            return true;
-        }
-    }
-
-    /** Once per install: tell the user how to let the circles open on the lock screen by themselves. */
-    void maybeAskFullScreen() {
-        if (canUseFullScreen()) return;
-        try {
-            android.content.SharedPreferences p = getSharedPreferences("qareeb", MODE_PRIVATE);
-            if (p.getBoolean("asked_fsi", false)) return;
-            p.edit().putBoolean("asked_fsi", true).commit();
-        } catch (Throwable ignored) {}
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("دايرتين شاشة القفل")
-                .setMessage("عشان المايك والجرس يظهروا لوحدهم على شاشة القفل، فعّل «الإشعارات بملء الشاشة» لقريب من الإعدادات.")
-                .setPositiveButton("افتح الإعدادات", (d, w) -> openFullScreenSettings())
-                .setNegativeButton("بعدين", null)
-                .show();
-    }
-
     void showDiagnostics() {
         if (net == null) return;
         long now = System.currentTimeMillis();
@@ -1468,7 +1321,6 @@ public class MainActivity extends Activity implements Net.Listener {
                 .setTitle("تشخيص الشبكة")
                 .setMessage(sb.toString())
                 .setPositiveButton("تمام", null)
-                .setNeutralButton("إعدادات ملء الشاشة", (d, w) -> openFullScreenSettings())
                 .show();
     }
 
